@@ -4,6 +4,9 @@
   La línea de tiempo lo muestra: barras apiladas (concurrente) o en escalera (iterativo).
 - Sincronización: el servidor entrega a cada cliente un número de atención tomado de su
   contador compartido. Si dos clientes reciben el mismo número, el contador perdió cuentas.
+- Consistencia de la capa de datos (modo pedido): cada cliente pide una unidad del mismo
+  producto. Sin actualizaciones perdidas, cada pedido confirmado deja un saldo distinto y
+  los rechazos por existencias insuficientes solo ocurren con el saldo en 0.
 """
 
 import socket
@@ -19,12 +22,14 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from central.cliente import ErrorCliente, consultar
+from central.cliente import ErrorCliente, solicitar
 from central.estilos import ROJO, VERDE
 
 ANCHO = 40  # columnas de la línea de tiempo; la tabla completa cabe en 80 columnas
 LENTO = 0  # número de cliente reservado para la conexión que nunca envía su solicitud
+SIN_EXISTENCIAS = "existencias_insuficientes"  # rechazo previsto del servidor, no un fallo
 COLUMNAS_SOLICITUD = ("Cliente", "Categoría", "Estado", "Productos", "N.º atención", "Duración")
+COLUMNAS_PEDIDO = ("Cliente", "Producto", "Estado", "Restantes", "N.º atención", "Duración")
 CAUSAS = {  # código de error → causa visible, breve para que quepa en la tabla
     "cerrado_por_servidor": "cerrada por inactividad",
     "sin_cierre": "sin cierre en 30 s",
@@ -34,6 +39,9 @@ CAUSAS = {  # código de error → causa visible, breve para que quepa en la tab
     "respuesta_invalida": "respuesta inválida",
     "solicitud_invalida": "solicitud rechazada",
     "error_conexion": "error de conexión",
+    SIN_EXISTENCIAS: "existencias insuficientes",
+    "no_autorizado": "clave no autorizada",
+    "producto_inexistente": "producto inexistente",
 }
 
 
@@ -46,6 +54,8 @@ class Resultado:
     atencion: int | None = None  # número de atención asignado por el servidor
     productos: tuple[dict[str, Any], ...] = ()  # respuesta real del servidor
     error: str | None = None
+    producto_id: int | None = None  # solo en modo pedido: producto del que se pidió una unidad
+    pedido: dict[str, Any] | None = None  # pedido confirmado, con `existencias_restantes`
 
     @property
     def nombre(self) -> str:
@@ -54,6 +64,15 @@ class Resultado:
     @property
     def causa(self) -> str:
         return CAUSAS.get(self.error or "", self.error or "")
+
+    @property
+    def rechazado(self) -> bool:
+        return self.error == SIN_EXISTENCIAS
+
+    @property
+    def saldo(self) -> int | None:
+        """Existencias que dejó el pedido confirmado."""
+        return self.pedido["existencias_restantes"] if self.pedido else None
 
 
 @dataclass(frozen=True)
@@ -64,19 +83,49 @@ class Informe:
     @property
     def repetidos(self) -> dict[int, list[str]]:
         """Número de atención → clientes que lo recibieron, solo si fueron varios."""
-        clientes = defaultdict(list)
-        for r in self.resultados:
-            if r.atencion is not None:
-                clientes[r.atencion].append(r.nombre)
-        return {n: nombres for n, nombres in sorted(clientes.items()) if len(nombres) > 1}
+        return self._repetidos("atencion")
+
+    @property
+    def pedidos(self) -> bool:
+        return any(r.producto_id is not None for r in self.resultados)
+
+    @property
+    def confirmados(self) -> list[Resultado]:
+        return [r for r in self.resultados if r.pedido is not None]
+
+    @property
+    def rechazados(self) -> list[Resultado]:
+        return [r for r in self.resultados if r.rechazado]
+
+    @property
+    def saldos_repetidos(self) -> dict[int, list[str]]:
+        """Existencias restantes → clientes cuyo pedido las dejó así, solo si fueron varios."""
+        return self._repetidos("saldo")
+
+    @property
+    def saldo_final(self) -> int | None:
+        """Menor saldo devuelto por un pedido confirmado."""
+        return min(
+            (r.pedido["existencias_restantes"] for r in self.confirmados if r.pedido), default=None
+        )
 
     @property
     def fallidos(self) -> list[Resultado]:
-        return [r for r in self.resultados if r.error is not None]
+        return [r for r in self.resultados if r.error is not None and not r.rechazado]
 
     @property
     def correcto(self) -> bool:
-        return not self.repetidos and not self.fallidos
+        # Si hubo rechazos, el último pedido confirmado debe haber dejado el saldo en 0.
+        agotado = not self.rechazados or self.saldo_final in (0, None)
+        return not self.repetidos and not self.saldos_repetidos and not self.fallidos and agotado
+
+    def _repetidos(self, campo: str) -> dict[int, list[str]]:
+        clientes = defaultdict(list)
+        for r in self.resultados:
+            valor = getattr(r, campo)
+            if valor is not None:
+                clientes[valor].append(r.nombre)
+        return {n: nombres for n, nombres in sorted(clientes.items()) if len(nombres) > 1}
 
 
 def simular(
@@ -86,24 +135,51 @@ def simular(
     clientes: int,
     timeout: float,
     *,
+    producto_id: int | None = None,
+    clave: str | None = None,
     lento: socket.socket | None = None,
     al_responder: Callable[[Resultado], None] = lambda _: None,
     avisar: Callable[[str], None] = lambda _: None,
 ) -> Informe:
-    """Lanza los clientes en paralelo; si hay cliente lento, espera a que el servidor lo cierre."""
+    """Lanza los clientes en paralelo; si hay cliente lento, espera a que el servidor lo cierre.
+
+    Con `producto_id`, cada cliente registra un pedido de 1 unidad (con `clave`) en lugar de
+    consultar la `categoria`.
+    """
     inicio = time.perf_counter()
+    pidiendo = producto_id is not None
+    servicio = "registrar_pedido" if pidiendo else "consultar_productos"
+    parametros = {"categoria": categoria}
+    if pidiendo:
+        parametros = {"producto_id": producto_id, "cantidad": 1}
 
     def cliente(numero: int) -> Resultado:
         desde = time.perf_counter() - inicio
+        pedida = None if pidiendo else categoria
         try:
-            respuesta = consultar(host, puerto, categoria, timeout)
+            respuesta = solicitar(host, puerto, servicio, parametros, clave=clave, timeout=timeout)
         except ErrorCliente as fallo:
             fin = time.perf_counter() - inicio
-            resultado = Resultado(numero, categoria, desde, fin, error=fallo.codigo)
+            # Un rechazo del servidor en modo pedido conserva su número de atención.
+            atencion = fallo.atencion if pidiendo else None
+            resultado = Resultado(
+                numero, pedida, desde, fin, atencion, error=fallo.codigo, producto_id=producto_id
+            )
         else:
             fin = time.perf_counter() - inicio
-            productos = tuple(respuesta.productos)
-            resultado = Resultado(numero, categoria, desde, fin, respuesta.atencion, productos)
+            if pidiendo:
+                resultado = Resultado(
+                    numero,
+                    pedida,
+                    desde,
+                    fin,
+                    respuesta.atencion,
+                    producto_id=producto_id,
+                    pedido=respuesta.datos,
+                )
+            else:
+                productos = tuple(respuesta.datos)
+                resultado = Resultado(numero, pedida, desde, fin, respuesta.atencion, productos)
         al_responder(resultado)
         return resultado
 
@@ -155,22 +231,34 @@ def linea_de_tiempo(informe: Informe) -> Table:
 
 def celdas_solicitud(r: Resultado, repetidos: set[int] | dict[int, Any]) -> tuple[Text, ...]:
     """Fila de la tabla de solicitudes: qué pidió el cliente y qué le respondió el servidor."""
-    if r.error is not None:
+    pidiendo = r.producto_id is not None
+    if r.error is not None and not r.rechazado:
         estado = Text(f"✘ {r.causa}", style=ROJO)
         numero = Text("sin respuesta", style=ROJO, justify="right")
     else:
-        estado = Text("✔ respondido", style=VERDE)
+        if r.rechazado:
+            estado = Text(f"✘ {r.causa}")  # rechazo previsto: sin color de error
+        elif r.pedido is not None:
+            estado = Text(f"✔ pedido #{r.pedido['id']}", style=VERDE)
+        else:
+            estado = Text("✔ respondido", style=VERDE)
         repetido = r.atencion in repetidos
         numero = Text(
             f"#{r.atencion} repetido" if repetido else f"#{r.atencion}",
             style=f"bold {ROJO}" if repetido else VERDE,
             justify="right",
         )
+    if pidiendo:
+        pedida = str(r.producto_id)
+        dato = "—" if r.saldo is None else str(r.saldo)
+    else:
+        pedida = r.categoria
+        dato = "—" if r.error else str(len(r.productos))
     return (
         Text(r.nombre),
-        Text(r.categoria or "—", style="" if r.categoria else "dim"),
+        Text(pedida or "—", style="" if pedida else "dim"),
         estado,
-        Text("—" if r.error else str(len(r.productos)), justify="right"),
+        Text(dato, justify="right"),
         numero,
         Text(f"{r.fin - r.inicio:.2f} s", justify="right"),
     )
@@ -181,13 +269,61 @@ def tabla_solicitudes(informe: Informe) -> Table:
     tabla = Table(
         title="Solicitudes · lo que pidió cada cliente y lo que recibió", header_style="bold"
     )
-    for columna in COLUMNAS_SOLICITUD:
+    for columna in COLUMNAS_PEDIDO if informe.pedidos else COLUMNAS_SOLICITUD:
         # Solo el estado puede partirse en dos líneas si la terminal es estrecha.
         tabla.add_column(columna, no_wrap=columna != "Estado")
     repetidos = informe.repetidos
     for r in informe.resultados:
         tabla.add_row(*celdas_solicitud(r, repetidos))
     return tabla
+
+
+def lineas_pedido(informe: Informe) -> list[Text]:
+    """Verificación de la capa de datos: saldos distintos y rechazos solo con el saldo en 0."""
+    producto = next(r.producto_id for r in informe.resultados if r.producto_id is not None)
+    lineas = [
+        Text(
+            f"Cada cliente pide 1 unidad del producto {producto}. La capa de datos descuenta las "
+            "existencias en una sola sentencia atómica: si ninguna actualización se perdió, cada "
+            "pedido confirmado deja un saldo distinto y solo se rechaza cuando el saldo es 0.",
+            style="dim",
+        ),
+        Text.assemble(
+            ("Pedidos confirmados: ", "bold"),
+            str(len(informe.confirmados)),
+            ("   Rechazados por existencias insuficientes: ", "bold"),
+            str(len(informe.rechazados)),
+        ),
+    ]
+    if informe.saldos_repetidos:
+        detalle = " · ".join(f"{n} → {', '.join(c)}" for n, c in informe.saldos_repetidos.items())
+        perdidos = sum(len(c) - 1 for c in informe.saldos_repetidos.values())
+        lineas.append(Text.assemble(("Saldos repetidos: ", "bold"), (detalle, f"bold {ROJO}")))
+        lineas.append(
+            Text(
+                f"✘ Actualización perdida: {perdidos} pedidos confirmados dejaron un saldo que "
+                "ya había dejado otro pedido.",
+                style=f"bold {ROJO}",
+            )
+        )
+    elif informe.confirmados:
+        lineas.append(
+            Text("✔ Ningún saldo se repitió: no se perdió ninguna actualización.", style=VERDE)
+        )
+    if informe.rechazados:
+        saldo = informe.saldo_final
+        if saldo in (0, None):
+            lineas.append(
+                Text("✔ Los rechazos llegaron con el saldo en 0: no hubo sobreventa.", style=VERDE)
+            )
+        else:
+            lineas.append(
+                Text(
+                    f"✘ Hubo pedidos rechazados aunque el saldo mínimo observado fue {saldo}.",
+                    style=f"bold {ROJO}",
+                )
+            )
+    return lineas
 
 
 def resumen(informe: Informe) -> Panel:
@@ -228,6 +364,8 @@ def resumen(informe: Informe) -> Panel:
         lineas.append(
             Text("✔ Ningún número se repitió: el contador no perdió cuentas.", style=VERDE)
         )
+    if informe.pedidos:
+        lineas.extend(lineas_pedido(informe))
     for r in informe.fallidos:
         if r.cliente != LENTO:
             lineas.append(Text(f"✘ {r.nombre} no recibió respuesta: {r.causa}.", style=ROJO))
@@ -239,7 +377,7 @@ def resumen(informe: Informe) -> Panel:
                 style=f"bold {ROJO}",
             )
         )
-        if all(r.error is None for r in normales):
+        if all(r.error in (None, SIN_EXISTENCIAS) for r in normales):
             lineas.append(
                 Text(
                     f"✔ Los otros {len(normales)} clientes no lo esperaron: terminaron en "

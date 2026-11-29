@@ -1,4 +1,4 @@
-"""Simulador de clientes concurrentes: verifica concurrencia y sincronización del servidor."""
+"""Simulador de clientes concurrentes: verifica concurrencia, sincronización y consistencia."""
 
 import argparse
 import socket
@@ -9,6 +9,7 @@ from rich.console import Console
 
 from central.estilos import AMARILLO, ROJO
 from central.panel_simulador import PanelSimulador
+from central.servicios import clave_configurada
 from central.simulacion import (
     Informe,
     Resultado,
@@ -26,6 +27,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-n", "--clientes", type=int, default=10)
     parser.add_argument("--categoria", default="perifericos")
     parser.add_argument(
+        "--pedido",
+        type=int,
+        metavar="PRODUCTO_ID",
+        help="cada cliente registra un pedido de 1 unidad de este producto, en lugar de consultar",
+    )
+    parser.add_argument(
+        "--clave",
+        default=clave_configurada(),
+        help="clave de API para registrar pedidos (por defecto, CENTRAL_API_KEY)",
+    )
+    parser.add_argument(
         "--timeout", type=float, default=5.0, help="espera máxima de cada cliente, en segundos"
     )
     parser.add_argument(
@@ -41,6 +53,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("-n debe ser al menos 1")
     if args.timeout <= 0:
         parser.error("--timeout debe ser mayor que 0")
+    if args.pedido is not None and args.clave is None:
+        parser.error("--pedido requiere --clave o la variable CENTRAL_API_KEY")
 
     consola = Console()
     # El cliente lento ocupa un hilo del servidor antes de que lleguen los demás.
@@ -59,6 +73,8 @@ def main(argv: list[str] | None = None) -> int:
             args.categoria,
             args.clientes,
             args.timeout,
+            producto_id=args.pedido,
+            clave=args.clave,
             lento=lento,
             al_responder=al_responder,
             avisar=avisar,
@@ -69,9 +85,15 @@ def main(argv: list[str] | None = None) -> int:
         consola.print(tabla_solicitudes(informe))
         consola.print(linea_de_tiempo(informe))
     else:
-        subtitulo = f"{args.host}:{args.puerto} · {args.clientes} clientes · {args.categoria}"
+        objeto = args.categoria if args.pedido is None else f"pedidos del producto {args.pedido}"
+        subtitulo = f"{args.host}:{args.puerto} · {args.clientes} clientes · {objeto}"
         panel = PanelSimulador(
-            subtitulo, args.clientes, args.categoria, lento is not None, ejecutar
+            subtitulo,
+            args.clientes,
+            args.categoria,
+            lento is not None,
+            ejecutar,
+            producto_id=args.pedido,
         )
         informe = panel.run()
         if informe is None:

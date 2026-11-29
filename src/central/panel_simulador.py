@@ -21,9 +21,10 @@ from textual.widgets import (
     TabPane,
 )
 
-from central.cliente import tabla_productos
+from central.cliente import COLUMNAS_PRODUCTOS, tabla
 from central.estilos import AMARILLO
 from central.simulacion import (
+    COLUMNAS_PEDIDO,
     COLUMNAS_SOLICITUD,
     LENTO,
     Informe,
@@ -79,11 +80,14 @@ class PanelSimulador(App[Informe | None]):
         categoria: str,
         con_lento: bool,
         simulacion: Simulacion,
+        *,
+        producto_id: int | None = None,
     ) -> None:
         super().__init__()
         self.sub_title = subtitulo
         self._clientes = clientes
-        self._categoria = categoria
+        self._categoria = categoria if producto_id is None else str(producto_id)
+        self._columnas = COLUMNAS_SOLICITUD if producto_id is None else COLUMNAS_PEDIDO
         self._con_lento = con_lento
         self._simulacion = simulacion
         self._informe: Informe | None = None
@@ -106,7 +110,7 @@ class PanelSimulador(App[Informe | None]):
     def on_mount(self) -> None:
         tabla = self.query_one("#solicitudes", DataTable)
         tabla.border_title = "Solicitudes · ↑↓ para ver la respuesta de cada cliente"
-        for columna in COLUMNAS_SOLICITUD:
+        for columna in self._columnas:
             tabla.add_column(columna, key=columna)
         nombres = [f"c{n:02d}" for n in range(1, self._clientes + 1)]
         if self._con_lento:
@@ -178,7 +182,7 @@ class PanelSimulador(App[Informe | None]):
 
     def _actualizar_fila(self, nombre: str, celdas: tuple[Text, ...]) -> None:
         tabla = self.query_one("#solicitudes", DataTable)
-        for columna, celda in zip(COLUMNAS_SOLICITUD, celdas, strict=True):
+        for columna, celda in zip(self._columnas, celdas, strict=True):
             tabla.update_cell(nombre, columna, celda, update_width=True)
 
     def _refrescar_terminados(self) -> None:
@@ -198,6 +202,14 @@ class PanelSimulador(App[Informe | None]):
         resultado = self._resultados.get(nombre)
         if resultado is None:
             panel.update(Text(f"{nombre}: todavía no hay respuesta del servidor.", style=AMARILLO))
+        elif resultado.rechazado:
+            panel.update(
+                Text(
+                    f"{nombre} pidió 1 unidad del producto {resultado.producto_id} y el servidor "
+                    f"la rechazó por {resultado.causa} (atención #{resultado.atencion}).",
+                    style="bold",
+                )
+            )
         elif resultado.error is not None:
             motivo = (
                 "se conectó pero nunca envió su solicitud. " if resultado.cliente == LENTO else ""
@@ -209,13 +221,22 @@ class PanelSimulador(App[Informe | None]):
                     style="bold",
                 )
             )
+        elif resultado.pedido is not None:
+            panel.update(
+                Text(
+                    f"{nombre} pidió 1 unidad del producto {resultado.producto_id} y el servidor "
+                    f"registró el pedido #{resultado.pedido['id']}: quedan "
+                    f"{resultado.saldo} existencias (atención #{resultado.atencion}).",
+                    style="bold",
+                )
+            )
         else:
             encabezado = Text(
                 f"{nombre} pidió '{resultado.categoria}' y el servidor le respondió "
                 f"{len(resultado.productos)} productos con el número de atención "
                 f"#{resultado.atencion}:"
             )
-            panel.update(Group(encabezado, tabla_productos(list(resultado.productos))))
+            panel.update(Group(encabezado, tabla(list(resultado.productos), COLUMNAS_PRODUCTOS)))
 
     def _avisar(self, texto: str) -> None:
         self.query_one("#progreso", Static).update(Text(texto, style="bold"))
