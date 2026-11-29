@@ -1,0 +1,769 @@
+{
+  "info": {
+    "name": "Central de inventario · API REST",
+    "description": "API REST de la central de inventario (IS924, Arquitectura Cliente-Servidor). Cubre los endpoints de `src/central/api.py`.\n\n## Puesta en marcha\nDesde el directorio del proyecto:\n\n```\nexport CENTRAL_API_KEY=<clave>\nuv run central-migrar --bd inventario.sqlite\nuv run central-api --bd inventario.sqlite --puerto 8000\n```\n\n## Variables\n- `base_url` (entorno): dirección de la API; por defecto `http://127.0.0.1:8000`.\n- `api_key` (entorno, secreta): debe coincidir con `CENTRAL_API_KEY`. Se envía en la cabecera `X-API-Key` solo en `POST /pedidos`.\n- Variables de colección (se rellenan al ejecutar; no es necesario editarlas): `producto_id`, `categoria`, `existencias_previas`, `existencias_posteriores`, `pedido_id`, `cantidad_excesiva`. `cantidad_pedido` (unidades del pedido) vale 1.\n\n## Ejecución\nEjecute la colección completa en el orden indicado (Collection Runner o `newman run`): las peticiones de Productos eligen el producto con más existencias y las de Pedidos lo reutilizan. La ejecución es repetible sobre la misma base; cada ejecución descuenta una unidad, de modo que la prueba de creación falla si todas las existencias se agotaron.\n\n```\nnewman run central.postman_collection.json -e local.postman_environment.json --env-var api_key=$CENTRAL_API_KEY\n```\n",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Sistema",
+      "description": "Estado del servicio.",
+      "item": [
+        {
+          "name": "Estado de la API",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"El estado es 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"El cuerpo indica estado ok\", () => pm.expect(pm.response.json()).to.eql({ estado: \"ok\" }));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/salud",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "salud"
+              ]
+            },
+            "description": "Comprueba que la API responde y que alcanza la base de datos. Responde 503 con codigo datos_no_disponibles si la base no está disponible."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Productos",
+      "description": "Consulta del catálogo (sin clave).",
+      "item": [
+        {
+          "name": "Listar productos",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const verProducto = (p) => {",
+                  "    pm.expect(p).to.have.keys(\"id\", \"nombre\", \"categoria\", \"existencias\");",
+                  "    pm.expect(p.id).to.be.a(\"number\");",
+                  "    pm.expect(p.nombre).to.be.a(\"string\");",
+                  "    pm.expect(p.categoria).to.be.a(\"string\");",
+                  "    pm.expect(p.existencias).to.be.a(\"number\").and.at.least(0);",
+                  "};",
+                  "",
+                  "pm.test(\"El estado es 200\", () => pm.response.to.have.status(200));",
+                  "const lista = pm.response.json();",
+                  "pm.test(\"El cuerpo es una lista no vacía de productos\", () => {",
+                  "    pm.expect(lista).to.be.an(\"array\").that.is.not.empty;",
+                  "    lista.forEach(verProducto);",
+                  "});",
+                  "const elegido = lista.reduce((a, b) => (b.existencias > a.existencias ? b : a));",
+                  "pm.collectionVariables.set(\"producto_id\", elegido.id);",
+                  "pm.collectionVariables.set(\"categoria\", elegido.categoria);",
+                  "pm.test(\"Existe un producto con existencias para el flujo de pedidos\", () => pm.expect(elegido.existencias).to.be.above(0));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/productos",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "productos"
+              ]
+            },
+            "description": "Devuelve todo el catálogo. Guarda en variables de colección el producto con más existencias (producto_id) y su categoría (categoria) para las peticiones posteriores."
+          },
+          "response": []
+        },
+        {
+          "name": "Listar productos por categoría",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const verProducto = (p) => {",
+                  "    pm.expect(p).to.have.keys(\"id\", \"nombre\", \"categoria\", \"existencias\");",
+                  "    pm.expect(p.id).to.be.a(\"number\");",
+                  "    pm.expect(p.nombre).to.be.a(\"string\");",
+                  "    pm.expect(p.categoria).to.be.a(\"string\");",
+                  "    pm.expect(p.existencias).to.be.a(\"number\").and.at.least(0);",
+                  "};",
+                  "",
+                  "pm.test(\"El estado es 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"Todos los productos pertenecen a la categoría solicitada\", () => {",
+                  "    const lista = pm.response.json();",
+                  "    pm.expect(lista).to.be.an(\"array\").that.is.not.empty;",
+                  "    lista.forEach((p) => {",
+                  "        verProducto(p);",
+                  "        pm.expect(p.categoria).to.eql(pm.collectionVariables.get(\"categoria\"));",
+                  "    });",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/productos?categoria={{categoria}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "productos"
+              ],
+              "query": [
+                {
+                  "key": "categoria",
+                  "value": "{{categoria}}"
+                }
+              ]
+            },
+            "description": "Filtra el catálogo por la categoría guardada en la variable de colección categoria."
+          },
+          "response": []
+        },
+        {
+          "name": "Obtener producto por id",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const verProducto = (p) => {",
+                  "    pm.expect(p).to.have.keys(\"id\", \"nombre\", \"categoria\", \"existencias\");",
+                  "    pm.expect(p.id).to.be.a(\"number\");",
+                  "    pm.expect(p.nombre).to.be.a(\"string\");",
+                  "    pm.expect(p.categoria).to.be.a(\"string\");",
+                  "    pm.expect(p.existencias).to.be.a(\"number\").and.at.least(0);",
+                  "};",
+                  "",
+                  "pm.test(\"El estado es 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"El cuerpo es el producto solicitado\", () => {",
+                  "    const p = pm.response.json();",
+                  "    verProducto(p);",
+                  "    pm.expect(String(p.id)).to.eql(String(pm.collectionVariables.get(\"producto_id\")));",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/productos/{{producto_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "productos",
+                "{{producto_id}}"
+              ]
+            },
+            "description": "Devuelve un producto por su identificador (variable de colección producto_id)."
+          },
+          "response": []
+        },
+        {
+          "name": "Obtener producto inexistente (404)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"El estado es 404\", () => pm.response.to.have.status(404));",
+                  "pm.test(\"El cuerpo de error contiene codigo y detalle\", () => {",
+                  "    const cuerpo = pm.response.json();",
+                  "    pm.expect(cuerpo).to.have.keys(\"codigo\", \"detalle\");",
+                  "    pm.expect(cuerpo.codigo).to.eql(\"producto_inexistente\");",
+                  "    pm.expect(cuerpo.detalle).to.be.a(\"string\").and.not.empty;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/productos/999999",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "productos",
+                "999999"
+              ]
+            },
+            "description": "Un identificador inexistente produce 404 con codigo producto_inexistente."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Pedidos",
+      "description": "Registro y consulta de pedidos. La escritura exige X-API-Key.",
+      "item": [
+        {
+          "name": "Leer existencias previas",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"El estado es 200\", () => pm.response.to.have.status(200));",
+                  "const existencias = pm.response.json().existencias;",
+                  "pm.test(\"Las existencias alcanzan para el pedido\", () => pm.expect(existencias).to.be.at.least(Number(pm.collectionVariables.get(\"cantidad_pedido\"))));",
+                  "pm.collectionVariables.set(\"existencias_previas\", existencias);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/productos/{{producto_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "productos",
+                "{{producto_id}}"
+              ]
+            },
+            "description": "Registra las existencias del producto antes de crear el pedido (variable existencias_previas)."
+          },
+          "response": []
+        },
+        {
+          "name": "Crear pedido (201)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"El estado es 201\", () => pm.response.to.have.status(201));",
+                  "const p = pm.response.json();",
+                  "pm.test(\"El cuerpo describe el pedido registrado\", () => {",
+                  "    pm.expect(p).to.have.keys(\"id\", \"producto_id\", \"cantidad\", \"canal\", \"creado_en\", \"existencias_restantes\");",
+                  "    pm.expect(String(p.producto_id)).to.eql(String(pm.collectionVariables.get(\"producto_id\")));",
+                  "    pm.expect(p.cantidad).to.eql(Number(pm.collectionVariables.get(\"cantidad_pedido\")));",
+                  "    pm.expect(p.canal).to.eql(\"rest\");",
+                  "});",
+                  "pm.test(\"existencias_restantes es previas menos la cantidad pedida\", () =>",
+                  "    pm.expect(p.existencias_restantes).to.eql(Number(pm.collectionVariables.get(\"existencias_previas\")) - p.cantidad));",
+                  "pm.collectionVariables.set(\"pedido_id\", p.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/pedidos",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "pedidos"
+              ]
+            },
+            "description": "Registra un pedido con clave de API válida. Requiere la cabecera X-API-Key. Guarda el identificador del pedido en pedido_id.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n    \"producto_id\": {{producto_id}},\n    \"cantidad\": {{cantidad_pedido}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Verificar existencias descontadas",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"El estado es 200\", () => pm.response.to.have.status(200));",
+                  "const existencias = pm.response.json().existencias;",
+                  "pm.test(\"Las existencias bajaron exactamente en la cantidad pedida\", () =>",
+                  "    pm.expect(existencias).to.eql(Number(pm.collectionVariables.get(\"existencias_previas\")) - Number(pm.collectionVariables.get(\"cantidad_pedido\"))));",
+                  "pm.collectionVariables.set(\"existencias_posteriores\", existencias);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/productos/{{producto_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "productos",
+                "{{producto_id}}"
+              ]
+            },
+            "description": "Vuelve a leer el producto y comprueba que las existencias bajaron exactamente en la cantidad pedida. Guarda existencias_posteriores."
+          },
+          "response": []
+        },
+        {
+          "name": "Listar pedidos",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"El estado es 200\", () => pm.response.to.have.status(200));",
+                  "const lista = pm.response.json();",
+                  "pm.test(\"El cuerpo es una lista de pedidos\", () => {",
+                  "    pm.expect(lista).to.be.an(\"array\").that.is.not.empty;",
+                  "    lista.forEach((p) => pm.expect(p).to.have.keys(\"id\", \"producto_id\", \"cantidad\", \"canal\", \"creado_en\"));",
+                  "});",
+                  "pm.test(\"La lista incluye el pedido recién creado\", () =>",
+                  "    pm.expect(lista.map((p) => String(p.id))).to.include(String(pm.collectionVariables.get(\"pedido_id\"))));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/pedidos?limite=100",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "pedidos"
+              ],
+              "query": [
+                {
+                  "key": "limite",
+                  "value": "100"
+                }
+              ]
+            },
+            "description": "Lista los últimos pedidos, del más reciente al más antiguo. No requiere clave."
+          },
+          "response": []
+        },
+        {
+          "name": "Pedido con existencias insuficientes (409)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"cantidad_excesiva\", Number(pm.collectionVariables.get(\"existencias_posteriores\")) + 1);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"El estado es 409\", () => pm.response.to.have.status(409));",
+                  "pm.test(\"El cuerpo de error contiene codigo y detalle\", () => {",
+                  "    const cuerpo = pm.response.json();",
+                  "    pm.expect(cuerpo).to.have.keys(\"codigo\", \"detalle\");",
+                  "    pm.expect(cuerpo.codigo).to.eql(\"existencias_insuficientes\");",
+                  "    pm.expect(cuerpo.detalle).to.be.a(\"string\").and.not.empty;",
+                  "});",
+                  "",
+                  "pm.test(\"El detalle menciona las unidades disponibles\", () =>",
+                  "    pm.expect(pm.response.json().detalle).to.include(\"solo hay \" + pm.collectionVariables.get(\"existencias_posteriores\")));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/pedidos",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "pedidos"
+              ]
+            },
+            "description": "Pide una unidad más de las existencias actuales (existencias_posteriores + 1), de modo que el resultado no depende del estado de la base. Con existencias de 100 o más la cantidad superaría el máximo permitido y la API respondería 422.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n    \"producto_id\": {{producto_id}},\n    \"cantidad\": {{cantidad_excesiva}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Pedido sobre producto inexistente (404)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"El estado es 404\", () => pm.response.to.have.status(404));",
+                  "pm.test(\"El cuerpo de error contiene codigo y detalle\", () => {",
+                  "    const cuerpo = pm.response.json();",
+                  "    pm.expect(cuerpo).to.have.keys(\"codigo\", \"detalle\");",
+                  "    pm.expect(cuerpo.codigo).to.eql(\"producto_inexistente\");",
+                  "    pm.expect(cuerpo.detalle).to.be.a(\"string\").and.not.empty;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/pedidos",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "pedidos"
+              ]
+            },
+            "description": "Pedido con clave válida sobre un producto que no existe.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n    \"producto_id\": 999999,\n    \"cantidad\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Pedido sin clave (401)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"El estado es 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"El cuerpo de error contiene codigo y detalle\", () => {",
+                  "    const cuerpo = pm.response.json();",
+                  "    pm.expect(cuerpo).to.have.keys(\"codigo\", \"detalle\");",
+                  "    pm.expect(cuerpo.codigo).to.eql(\"no_autorizado\");",
+                  "    pm.expect(cuerpo.detalle).to.be.a(\"string\").and.not.empty;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/pedidos",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "pedidos"
+              ]
+            },
+            "description": "Sin cabecera X-API-Key la API rechaza la escritura.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n    \"producto_id\": {{producto_id}},\n    \"cantidad\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Pedido con clave incorrecta (401)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"El estado es 401\", () => pm.response.to.have.status(401));",
+                  "pm.test(\"El cuerpo de error contiene codigo y detalle\", () => {",
+                  "    const cuerpo = pm.response.json();",
+                  "    pm.expect(cuerpo).to.have.keys(\"codigo\", \"detalle\");",
+                  "    pm.expect(cuerpo.codigo).to.eql(\"no_autorizado\");",
+                  "    pm.expect(cuerpo.detalle).to.be.a(\"string\").and.not.empty;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "clave-incorrecta",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/pedidos",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "pedidos"
+              ]
+            },
+            "description": "Con una clave distinta de CENTRAL_API_KEY la API rechaza la escritura.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n    \"producto_id\": {{producto_id}},\n    \"cantidad\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Pedido con entrada inválida (422)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"El estado es 422\", () => pm.response.to.have.status(422));",
+                  "pm.test(\"El cuerpo de error contiene codigo y detalle\", () => {",
+                  "    const cuerpo = pm.response.json();",
+                  "    pm.expect(cuerpo).to.have.keys(\"codigo\", \"detalle\");",
+                  "    pm.expect(cuerpo.codigo).to.eql(\"parametros_invalidos\");",
+                  "    pm.expect(cuerpo.detalle).to.be.a(\"string\").and.not.empty;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/pedidos",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "pedidos"
+              ]
+            },
+            "description": "Cantidad igual a cero: la validación rechaza la entrada antes de acceder a la base.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n    \"producto_id\": {{producto_id}},\n    \"cantidad\": 0\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Atenciones",
+      "description": "Historial del servidor de sockets.",
+      "item": [
+        {
+          "name": "Listar atenciones",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"El estado es 200\", () => pm.response.to.have.status(200));",
+                  "pm.test(\"El cuerpo es una lista de atenciones\", () => {",
+                  "    const lista = pm.response.json();",
+                  "    pm.expect(lista).to.be.an(\"array\").with.length.at.most(5);",
+                  "    lista.forEach((a) => {",
+                  "        pm.expect(a).to.have.keys(\"id\", \"cliente\", \"hilo\", \"servicio\", \"resultado\", \"registrada_en\");",
+                  "        pm.expect(a.id).to.be.a(\"number\");",
+                  "    });",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/atenciones?limite=5",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "atenciones"
+              ],
+              "query": [
+                {
+                  "key": "limite",
+                  "value": "5"
+                }
+              ]
+            },
+            "description": "Historial de atenciones del servidor de sockets, de la más reciente a la más antigua. Puede estar vacío si ningún cliente ha usado el servidor TCP."
+          },
+          "response": []
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "producto_id",
+      "value": "",
+      "type": "any"
+    },
+    {
+      "key": "categoria",
+      "value": "",
+      "type": "any"
+    },
+    {
+      "key": "existencias_previas",
+      "value": "",
+      "type": "any"
+    },
+    {
+      "key": "existencias_posteriores",
+      "value": "",
+      "type": "any"
+    },
+    {
+      "key": "pedido_id",
+      "value": "",
+      "type": "any"
+    },
+    {
+      "key": "cantidad_excesiva",
+      "value": "",
+      "type": "any"
+    },
+    {
+      "key": "cantidad_pedido",
+      "value": "1",
+      "type": "any"
+    }
+  ]
+}
