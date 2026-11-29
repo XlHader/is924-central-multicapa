@@ -1,0 +1,492 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Central de inventario multicapa · Diagrama de capas",
+    "locale": "es",
+    "output": "docs/diagrama-capas.html",
+    "quality_profile": "showcase",
+    "legend": {
+      "mode": "auto",
+      "entries": {
+        "frontend": {
+          "label": "Cliente propio (socket TCP)"
+        },
+        "external": {
+          "label": "Cliente HTTP externo"
+        },
+        "backend": {
+          "label": "Módulo del paquete central"
+        },
+        "security": {
+          "label": "Seguridad (clave de API)"
+        },
+        "database": {
+          "label": "Tabla SQLite"
+        }
+      }
+    }
+  },
+  "layout": {
+    "mode": "grid",
+    "origin": [
+      40,
+      40
+    ],
+    "cols": 5,
+    "cellW": 150,
+    "cellH": 66,
+    "gapX": 90,
+    "gapY": 84
+  },
+  "components": [
+    {
+      "id": "cli",
+      "type": "frontend",
+      "label": "central-cliente",
+      "sublabel": "CLI de sockets TCP",
+      "tag": "Parcial · ampliado",
+      "row": 0,
+      "col": 0,
+      "size": [
+        150,
+        66
+      ]
+    },
+    {
+      "id": "sim",
+      "type": "frontend",
+      "label": "central-simulador",
+      "sublabel": "N clientes en paralelo",
+      "tag": "Nuevo",
+      "row": 0,
+      "col": 1,
+      "size": [
+        150,
+        66
+      ]
+    },
+    {
+      "id": "http",
+      "type": "external",
+      "label": "Clientes HTTP",
+      "sublabel": "Postman, curl, panel",
+      "tag": "Nuevo",
+      "row": 0,
+      "col": 4,
+      "size": [
+        150,
+        66
+      ]
+    },
+    {
+      "id": "aceptador",
+      "type": "backend",
+      "label": "Hilo aceptador",
+      "sublabel": "servidor.py · :5050",
+      "tag": "Taller 1",
+      "row": 1,
+      "col": 0,
+      "size": [
+        150,
+        66
+      ]
+    },
+    {
+      "id": "hilo",
+      "type": "backend",
+      "label": "Hilo por conexión",
+      "sublabel": "hilo-N · protocolo.py",
+      "tag": "Taller 1",
+      "row": 1,
+      "col": 1,
+      "size": [
+        150,
+        66
+      ]
+    },
+    {
+      "id": "uvicorn",
+      "type": "backend",
+      "label": "uvicorn",
+      "sublabel": "pool de hilos :8000",
+      "tag": "Nuevo",
+      "row": 1,
+      "col": 4,
+      "size": [
+        150,
+        66
+      ]
+    },
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "API REST · api.py",
+      "sublabel": "FastAPI, Pydantic, /docs",
+      "tag": "Punto de exposición REST",
+      "row": 1,
+      "col": 3,
+      "size": [
+        150,
+        66
+      ],
+      "emphasis": true
+    },
+    {
+      "id": "despachador",
+      "type": "backend",
+      "label": "Despachador",
+      "sublabel": "SERVICIOS[nombre]",
+      "tag": "Nuevo",
+      "row": 2,
+      "col": 2,
+      "size": [
+        150,
+        66
+      ]
+    },
+    {
+      "id": "s_productos",
+      "type": "backend",
+      "label": "consultar_productos",
+      "sublabel": "lectura por categoría",
+      "tag": "Parcial",
+      "row": 3,
+      "col": 1,
+      "size": [
+        150,
+        66
+      ]
+    },
+    {
+      "id": "s_historial",
+      "type": "backend",
+      "label": "consultar_historial",
+      "sublabel": "últimas atenciones",
+      "tag": "Nuevo",
+      "row": 3,
+      "col": 2,
+      "size": [
+        150,
+        66
+      ]
+    },
+    {
+      "id": "s_pedido",
+      "type": "backend",
+      "label": "registrar_pedido",
+      "sublabel": "escritura de pedido",
+      "tag": "Nuevo",
+      "row": 3,
+      "col": 3,
+      "size": [
+        150,
+        66
+      ]
+    },
+    {
+      "id": "clave",
+      "type": "security",
+      "label": "Clave de API",
+      "sublabel": "CENTRAL_API_KEY · hmac",
+      "tag": "Frontera de escritura",
+      "row": 3,
+      "col": 4,
+      "size": [
+        150,
+        66
+      ]
+    },
+    {
+      "id": "datos",
+      "type": "backend",
+      "label": "Capa de datos · datos.py",
+      "sublabel": "único módulo con SQL · conexión por operación · transacciones",
+      "tag": "Capa de datos",
+      "row": 4,
+      "col": 1,
+      "size": [
+        870,
+        66
+      ],
+      "emphasis": true
+    },
+    {
+      "id": "t_productos",
+      "type": "database",
+      "label": "productos",
+      "sublabel": "existencias CHECK >= 0",
+      "tag": "Parcial",
+      "row": 5,
+      "col": 0,
+      "size": [
+        150,
+        66
+      ]
+    },
+    {
+      "id": "t_pedidos",
+      "type": "database",
+      "label": "pedidos",
+      "sublabel": "canal: socket | rest",
+      "tag": "Nuevo",
+      "row": 5,
+      "col": 1,
+      "size": [
+        150,
+        66
+      ]
+    },
+    {
+      "id": "t_atenciones",
+      "type": "database",
+      "label": "atenciones",
+      "sublabel": "reemplaza contador y log",
+      "tag": "Taller 1 → BD",
+      "row": 5,
+      "col": 2,
+      "size": [
+        150,
+        66
+      ]
+    },
+    {
+      "id": "t_migraciones",
+      "type": "database",
+      "label": "esquema_migraciones",
+      "sublabel": "versión, nombre, fecha",
+      "tag": "Nuevo",
+      "row": 5,
+      "col": 3,
+      "size": [
+        150,
+        66
+      ]
+    },
+    {
+      "id": "migrar",
+      "type": "backend",
+      "label": "central-migrar",
+      "sublabel": "migraciones/NNNN_*.sql",
+      "tag": "Nuevo",
+      "row": 5,
+      "col": 4,
+      "size": [
+        150,
+        66
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Capa 1 · Clientes",
+      "wraps": [
+        "cli",
+        "sim",
+        "http"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "Capa 2 · Puntos de entrada: servidor TCP concurrente y API REST",
+      "wraps": [
+        "aceptador",
+        "hilo",
+        "uvicorn",
+        "api"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "Capa 3 · Servicios (servicios.py)",
+      "wraps": [
+        "despachador",
+        "s_productos",
+        "s_historial",
+        "s_pedido",
+        "clave"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "Capa 4 · Capa de datos",
+      "wraps": [
+        "datos"
+      ],
+      "emphasis": true
+    },
+    {
+      "kind": "region",
+      "label": "Capa 5 · Persistencia: SQLite inventario.sqlite (WAL) y migraciones",
+      "wraps": [
+        "t_productos",
+        "t_pedidos",
+        "t_atenciones",
+        "t_migraciones",
+        "migrar"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "cli-tcp",
+      "from": "cli",
+      "to": "aceptador",
+      "label": "TCP · JSON por línea :5050",
+      "variant": "emphasis"
+    },
+    {
+      "id": "sim-tcp",
+      "from": "sim",
+      "to": "aceptador",
+      "label": "TCP :5050",
+      "variant": "emphasis"
+    },
+    {
+      "id": "http-rest",
+      "from": "http",
+      "to": "uvicorn",
+      "label": "HTTP JSON :8000",
+      "variant": "emphasis"
+    },
+    {
+      "id": "acepta-hilo",
+      "from": "aceptador",
+      "to": "hilo",
+      "label": "hilo-N"
+    },
+    {
+      "id": "uvicorn-api",
+      "from": "uvicorn",
+      "to": "api",
+      "label": "petición"
+    },
+    {
+      "id": "hilo-despachador",
+      "from": "hilo",
+      "to": "despachador",
+      "label": "trama validada",
+      "labelSegment": 0,
+      "labelDx": -61,
+      "labelDy": 57
+    },
+    {
+      "id": "despachador-productos",
+      "from": "despachador",
+      "to": "s_productos"
+    },
+    {
+      "id": "despachador-historial",
+      "from": "despachador",
+      "to": "s_historial"
+    },
+    {
+      "id": "despachador-pedido",
+      "from": "despachador",
+      "to": "s_pedido"
+    },
+    {
+      "id": "api-productos",
+      "from": "api",
+      "to": "s_productos"
+    },
+    {
+      "id": "api-historial",
+      "from": "api",
+      "to": "s_historial"
+    },
+    {
+      "id": "api-pedido",
+      "from": "api",
+      "to": "s_pedido"
+    },
+    {
+      "id": "pedido-clave",
+      "from": "s_pedido",
+      "to": "clave",
+      "label": "valida",
+      "variant": "security"
+    },
+    {
+      "id": "clave-datos",
+      "from": "clave",
+      "to": "datos",
+      "label": "solo si autoriza",
+      "variant": "security"
+    },
+    {
+      "id": "productos-datos",
+      "from": "s_productos",
+      "to": "datos"
+    },
+    {
+      "id": "historial-datos",
+      "from": "s_historial",
+      "to": "datos"
+    },
+    {
+      "id": "datos-productos",
+      "from": "datos",
+      "to": "t_productos",
+      "label": "SQL"
+    },
+    {
+      "id": "datos-pedidos",
+      "from": "datos",
+      "to": "t_pedidos",
+      "label": "SQL"
+    },
+    {
+      "id": "datos-atenciones",
+      "from": "datos",
+      "to": "t_atenciones",
+      "label": "SQL"
+    },
+    {
+      "id": "migrar-esquema",
+      "from": "migrar",
+      "to": "t_migraciones",
+      "label": "registra",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Dos puertas, una lógica",
+      "items": [
+        "Servidor TCP en :5050: una trama JSON por línea",
+        "API REST en :8000: JSON validado con Pydantic",
+        "Ambas invocan las mismas funciones de servicio"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Seguridad",
+      "items": [
+        "Clave de API exigida solo para escribir",
+        "Comparación en tiempo constante",
+        "SQL parametrizado y restricciones CHECK"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Concurrencia",
+      "items": [
+        "Socket: un hilo por conexión",
+        "REST: pool de hilos de uvicorn",
+        "Descuento atómico en una sola sentencia SQL"
+      ]
+    },
+    {
+      "dot": "slate",
+      "title": "Procedencia",
+      "items": [
+        "Parcial: consulta de productos en SQLite",
+        "Taller 1: hilos, aceptador y registro de atenciones",
+        "Nuevo: REST, servicios, clave, migraciones"
+      ]
+    }
+  ]
+}
