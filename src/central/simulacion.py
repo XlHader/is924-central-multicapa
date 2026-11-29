@@ -23,7 +23,7 @@ from rich.table import Table
 from rich.text import Text
 
 from central.cliente import ErrorCliente, solicitar
-from central.estilos import ROJO, VERDE
+from central.estilos import AMARILLO, ROJO, VERDE
 
 ANCHO = 40  # columnas de la línea de tiempo; la tabla completa cabe en 80 columnas
 LENTO = 0  # número de cliente reservado para la conexión que nunca envía su solicitud
@@ -114,10 +114,16 @@ class Informe:
         return [r for r in self.resultados if r.error is not None and not r.rechazado]
 
     @property
+    def concluyente(self) -> bool:
+        """En modo pedido hace falta al menos un saldo observado para juzgar la consistencia."""
+        return not self.pedidos or bool(self.confirmados)
+
+    @property
     def correcto(self) -> bool:
         # Si hubo rechazos, el último pedido confirmado debe haber dejado el saldo en 0.
-        agotado = not self.rechazados or self.saldo_final in (0, None)
-        return not self.repetidos and not self.saldos_repetidos and not self.fallidos and agotado
+        agotado = not self.rechazados or self.saldo_final == 0
+        sin_errores = not self.repetidos and not self.saldos_repetidos and not self.fallidos
+        return self.concluyente and sin_errores and agotado
 
     def _repetidos(self, campo: str) -> dict[int, list[str]]:
         clientes = defaultdict(list)
@@ -310,9 +316,17 @@ def lineas_pedido(informe: Informe) -> list[Text]:
         lineas.append(
             Text("✔ Ningún saldo se repitió: no se perdió ninguna actualización.", style=VERDE)
         )
-    if informe.rechazados:
+    if informe.rechazados and not informe.confirmados:
+        lineas.append(
+            Text(
+                "⚠ Prueba no concluyente: todos los pedidos se rechazaron y no se observó "
+                "ningún saldo. Use un producto con existencias o una base recién migrada.",
+                style=f"bold {AMARILLO}",
+            )
+        )
+    elif informe.rechazados:
         saldo = informe.saldo_final
-        if saldo in (0, None):
+        if saldo == 0:
             lineas.append(
                 Text("✔ Los rechazos llegaron con el saldo en 0: no hubo sobreventa.", style=VERDE)
             )
@@ -389,6 +403,5 @@ def resumen(informe: Informe) -> Panel:
         lineas.append(
             Text("✘ Cliente lento: el servidor no cerró su conexión en 30 s.", style=f"bold {ROJO}")
         )
-    return Panel(
-        Group(*lineas), title="Resultado", border_style=VERDE if informe.correcto else ROJO
-    )
+    borde = VERDE if informe.correcto else ROJO if informe.concluyente else AMARILLO
+    return Panel(Group(*lineas), title="Resultado", border_style=borde)

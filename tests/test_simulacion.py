@@ -41,3 +41,19 @@ def test_saldo_repetido_se_informa_como_actualizacion_perdida() -> None:
     consola = Console(width=120, record=True)
     consola.print(resumen(informe))
     assert "Actualización perdida: 1 pedidos" in consola.export_text()
+
+
+def test_todos_los_pedidos_rechazados_no_se_declaran_correctos(
+    iniciar: Callable[..., Servidor],
+) -> None:
+    servidor = iniciar()
+    simular(HOST, servidor.puerto, "", 7, 5.0, producto_id=3, clave=CLAVE)  # agota el producto
+    informe = simular(HOST, servidor.puerto, "", 5, 5.0, producto_id=3, clave=CLAVE)
+
+    assert len(informe.rechazados) == 5 and not informe.confirmados
+    assert not informe.concluyente and not informe.correcto
+    consola = Console(width=120, record=True)
+    consola.print(resumen(informe))
+    texto = consola.export_text()
+    assert "Prueba no concluyente" in texto
+    assert "no hubo sobreventa" not in texto
