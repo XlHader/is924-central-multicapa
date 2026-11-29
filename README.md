@@ -15,7 +15,7 @@ El hueco pendiente elegido es la **seguridad**: clave de API para las operacione
 
 ## Arquitectura
 
-![Diagrama de capas](docs/diagrama-capas.svg)
+![Diagrama de capas](docs/diagrama-capas.png)
 
 | Capa | Módulo | Responsabilidad |
 |---|---|---|
@@ -25,7 +25,7 @@ El hueco pendiente elegido es la **seguridad**: clave de API para las operacione
 | Datos | `datos.py` | Único módulo con SQL; transacciones y manejo de fallas de la base |
 | Persistencia | SQLite + `migraciones/` | Tablas `productos`, `pedidos`, `atenciones` y `esquema_migraciones` |
 
-El diagrama interactivo está en `docs/diagrama-capas.html`. Las decisiones de diseño y las limitaciones conocidas se documentan en `docs/arquitectura.pdf`.
+Los diagramas se editan con draw.io: `docs/diagrama-capas.drawio` (capas) y `docs/diagrama-flujo-pedido.drawio` (recorrido de un pedido); cada uno tiene su exportación en PNG. El documento de arquitectura, con las decisiones de diseño y las limitaciones conocidas, está en `docs/arquitectura.pdf` (fuente en `docs/arquitectura/arquitectura.tex`).
 
 ## Requisitos
 
@@ -165,7 +165,7 @@ src/central/
 └── estilos.py           Colores de las interfaces
 tests/                   Pruebas de integración
 postman/                 Colección y entorno de Postman
-docs/                    Diagrama de capas y documento de arquitectura
+docs/                    Diagramas (draw.io y PNG) y documento de arquitectura
 ```
 
 ## Origen de cada parte

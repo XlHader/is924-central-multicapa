@@ -1,13 +1,19 @@
+% Documento de arquitectura. Compilar desde esta carpeta con XeLaTeX (por ejemplo, `tectonic arquitectura.tex`).
+% Las figuras se exportan desde ../diagrama-capas.drawio y ../diagrama-flujo-pedido.drawio.
 \documentclass[11pt,a4paper]{article}
 
-\usepackage[T1]{fontenc}
-\usepackage{lmodern}
+\usepackage{fontspec}
+\setmainfont{lmroman10}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold,
+  ItalicFont=*-italic, BoldItalicFont=*-bolditalic,
+  SmallCapsFont=lmromancaps10-regular]
+\setmonofont{lmmono10-regular}[Extension=.otf]
 \usepackage[spanish,es-tabla,es-noshorthands]{babel}
-\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage[a4paper,margin=2.5cm,headheight=15pt]{geometry}
 \usepackage{microtype}
 \usepackage{booktabs,tabularx,longtable,array}
 \usepackage{graphicx}
 \usepackage{placeins}
+\usepackage{pdflscape}
 \usepackage{enumitem}
 \usepackage{caption}
 \usepackage{fancyhdr}
@@ -18,6 +24,8 @@
 \title{Documento de arquitectura: central de inventario multicapa}
 \author{Hader Rincon \and Sandra Rodas}
 \date{Noviembre de 2026}
+
+\newcommand{\seccion}[1]{\clearpage\section{#1}}
 
 % Identificadores de código: monoespaciado, con saltos de línea permitidos tras «_», «.» y «/».
 \urlstyle{tt}
@@ -30,7 +38,7 @@
 
 \newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
 \newcolumntype{Y}{>{\raggedright\arraybackslash}X}
-\renewcommand{\arraystretch}{1.2}
+\renewcommand{\arraystretch}{1.25}
 \captionsetup{font=small,labelfont=bf,skip=6pt}
 \setlist{itemsep=2pt,topsep=4pt}
 \setlength{\parskip}{4pt}
@@ -42,14 +50,21 @@
   columns=fullflexible,
   keepspaces=true,
   breaklines=true,
-  breakindent=0pt,
   frame=tb,
   framerule=0.4pt,
-  xleftmargin=0pt,
   aboveskip=8pt,
   belowskip=6pt,
-  showstringspaces=false
+  showstringspaces=false,
+  literate={á}{{\'a}}1 {é}{{\'e}}1 {í}{{\'i}}1 {ó}{{\'o}}1 {ú}{{\'u}}1 {ñ}{{\~n}}1
 }
+
+% Decisión de diseño: título, elección, alternativa descartada, justificación y costo.
+\newcommand{\decision}[5]{%
+\subsection{#1}
+\textbf{Decisión.} #2\par
+\textbf{Alternativa descartada.} #3\par
+\textbf{Justificación.} #4\par
+\textbf{Costo asumido.} #5\par}
 
 \pagestyle{fancy}
 \fancyhf{}
@@ -57,11 +72,10 @@
 \fancyhead[R]{Documento de arquitectura}
 \fancyfoot[C]{\thepage}
 \renewcommand{\headrulewidth}{0.4pt}
-\setlength{\headheight}{14pt}
 
 \begin{document}
 
-% ---------------------------------------------------------------- Portada
+% ---------------------------------------------------------------- portada
 \begin{titlepage}
   \thispagestyle{empty}
   \centering
@@ -98,118 +112,206 @@
 \clearpage
 \pagenumbering{arabic}
 
-% ---------------------------------------------------------------- 1
-\section{Introducción y alcance}
+% ================================================================ 1
+\section{Resumen}
 
-Este documento describe la arquitectura final del sistema \emph{central de inventario}, entregable de la Nota 4 (Proyecto final) de la asignatura IS924. Recoge el diagrama de capas definitivo, el recorrido de una solicitud, el origen de cada componente, el diseño de la capa de datos, el tratamiento de la concurrencia y de la seguridad, las decisiones de diseño con sus alternativas descartadas y las limitaciones conocidas. Las referencias al código se hacen por archivo y función, relativas al paquete \cod{src/central/}; no se citan números de línea.
+La central de inventario es un sistema cliente-servidor que guarda un catálogo de productos y permite consultarlo y registrar pedidos. Cuando alguien pide unidades de un producto, el sistema descuenta las existencias y deja constancia del pedido. Puede hacerlo aunque muchos clientes pidan al mismo tiempo, sin vender nunca más unidades de las que hay.
 
-\subsection{Evolución del sistema}
-
-El sistema se construyó de forma incremental a lo largo de cuatro entregas:
+Al sistema se llega por dos puertas:
 
 \begin{itemize}
-  \item \textbf{Parcial.} Cliente-servidor arquetipo e iterativo (un cliente a la vez) con un servicio de consulta de productos por categoría sobre SQLite.
-  \item \textbf{Taller 1 (concurrencia).} Servidor TCP con un hilo por conexión, lanzado desde un hilo \cod{aceptador}; tiempo máximo de inactividad por cliente y cierre ordenado con \cod{join}. El recurso compartido era un contador de atenciones y un archivo de registro, ambos protegidos con \cod{threading.Lock} (módulo \cod{registro.py} de ese taller).
-  \item \textbf{Taller 2 (Nota 3).} Servidor multiservicio con despachador, capa de datos persistente con migraciones versionadas, servicio de pedidos que modifica existencias y una segunda puerta de entrada mediante una API REST. El contador y el archivo de registro del Taller 1 pasan a ser la tabla \cod{atenciones}.
-  \item \textbf{Proyecto final (Nota 4).} Integración de los componentes, consistencia de las existencias ante pedidos concurrentes, cierre del hueco de seguridad, pruebas de integración, colección de Postman y esta documentación.
+  \item un \textbf{servidor de sockets TCP} (puerto 5050), pensado para nuestros propios clientes de línea de comandos. Atiende a cada cliente en un hilo separado y ofrece tres servicios: consultar productos, registrar un pedido y consultar el historial de atenciones;
+  \item una \textbf{API REST} (puerto 8000), pensada para sistemas externos como una tienda en línea, un tablero o Postman. Habla HTTP y JSON y publica su propia documentación en \cod{/docs}.
 \end{itemize}
 
-\subsection{Hueco pendiente elegido y alcance excluido}
+Las dos puertas son programas independientes, pero comparten el mismo código de negocio y la misma base de datos SQLite. Así, una regla (por ejemplo, «no se puede pedir más de lo que hay») se escribe una sola vez y se cumple igual por cualquiera de las dos entradas.
 
-Entre los huecos que admite el enunciado (procesos en lugar de hilos, mecanismo básico de seguridad o modelado UML completo), se eligió la \textbf{seguridad}. La razón es de arquitectura: desde el Taller 2 el sistema expone, por dos interfaces de red, una operación que modifica datos (el registro de pedidos). La integridad de las existencias depende, por tanto, de controlar quién puede escribir y qué entradas se aceptan; el diseño correspondiente se describe en la sección~\ref{sec:seguridad}.
+En síntesis, el sistema se apoya en cinco ideas:
 
-El componente de nube queda fuera del alcance, conforme a lo indicado en el enunciado de la entrega: el sistema se ejecuta en un único equipo y no consume servicios de nube.
+\begin{enumerate}
+  \item \textbf{Cinco capas:} clientes, puntos de entrada, servicios, datos y persistencia. Cada capa solo habla con la de abajo.
+  \item \textbf{Concurrencia con hilos:} el servidor de sockets crea un hilo por cliente. Un cliente lento no detiene a los demás.
+  \item \textbf{Consistencia en la base:} el descuento de existencias es una sola sentencia SQL que comprueba y resta a la vez. Por eso 20 pedidos simultáneos por un producto con 7 unidades terminan en exactamente 7 ventas.
+  \item \textbf{Seguridad básica:} escribir exige una clave de API, y cada entrada se valida en la frontera por la que llega.
+  \item \textbf{Evidencia:} 28 pruebas automáticas con red y base de datos reales, y una colección de Postman con 34 comprobaciones.
+\end{enumerate}
 
-% ---------------------------------------------------------------- 2
-\section{Diagrama de capas final}
+El resto del documento explica cómo está construido el sistema (secciones 3 a 9), por qué se tomó cada decisión (sección 10), cómo se comprobó (sección 11) y qué limitaciones conocemos (sección 12). Al final hay un glosario con los términos técnicos.
 
-La figura~\ref{fig:capas} presenta las cinco capas implementadas. Los clientes alcanzan el sistema por dos puntos de entrada (socket TCP en el puerto 5050 y HTTP en el puerto 8000) que convergen en una única capa de servicios y en una única capa de datos.
+% ================================================================ 2
+\seccion{Contexto y alcance}
 
-\begin{figure}[!t]
-  \centering
-  \includegraphics[width=\textwidth]{../diagrama-capas.png}
-  \caption{Diagrama de capas final del sistema.}
-  \label{fig:capas}
-\end{figure}
+\subsection{De dónde viene el sistema}
+
+El sistema no se escribió de cero para esta entrega. Creció en cuatro etapas, y cada una conservó lo que funcionaba de la anterior:
 
 \begin{table}[htbp]
-  \centering
-  \small
-  \caption{Capas, módulos y responsabilidades.}
-  \label{tab:capas}
-  \begin{tabularx}{\textwidth}{L{2.6cm}L{4.2cm}Y}
+  \centering\small
+  \caption{Evolución del sistema por entregas.}
+  \label{tab:evolucion}
+  \begin{tabularx}{\textwidth}{L{2.8cm}Y}
     \toprule
-    Capa & Módulos & Responsabilidad \\
+    \textbf{Entrega} & \textbf{Qué aportó} \\
     \midrule
-    1. Clientes & \cod{cliente.py} (\cod{central-cliente}), \cod{simulador.py} y \cod{simulacion.py} (\cod{central-simulador}); clientes HTTP externos (Postman, curl) & Construir la solicitud, invocarla por socket o por HTTP e interpretar la respuesta. \\
-    2. Puntos de entrada & \cod{servidor.py}, \cod{protocolo.py}, \cod{api.py} & Transporte, formato y concurrencia. Validar la forma de la solicitud y traducir los errores al formato de cada protocolo. No contienen reglas de negocio. \\
-    3. Servicios & \cod{servicios.py} & Reglas de negocio comunes a ambas puertas: despacho por nombre de servicio, autorización por clave de API, validación de parámetros del socket y traducción de fallas de datos a códigos de error estables. \\
-    4. Datos & \cod{datos.py} & Único módulo con SQL. Abre una conexión por operación, ejecuta consultas parametrizadas y transacciones, y traduce las fallas de la base a excepciones propias. \\
-    5. Persistencia & Archivo SQLite \cod{inventario.sqlite}; \cod{migraciones/} & Almacenar las tablas \cod{productos}, \cod{pedidos}, \cod{atenciones} y \cod{esquema_migraciones}; evolucionar el esquema mediante migraciones versionadas. \\
+    Parcial & Un servidor que atendía a un cliente a la vez, con un servicio para consultar productos por categoría en SQLite y un protocolo de un mensaje JSON por línea. \\
+    Taller 1 (concurrencia) & Varios clientes al mismo tiempo: un hilo aceptador recibe las conexiones y crea un hilo por cliente. Se añadieron un tiempo máximo de espera por cliente, el cierre ordenado y el número de atención, que entonces era un contador en memoria protegido con un candado (\cod{Lock}). \\
+    Taller 2 (Nota 3) & Tres servicios distintos con un despachador, una capa de datos con migraciones, el servicio de pedidos (que modifica existencias) y una segunda puerta de entrada: la API REST. El contador y el archivo de registro del Taller 1 pasaron a ser la tabla \cod{atenciones}. \\
+    Proyecto final (Nota 4) & Integración de todo, garantía de que los pedidos simultáneos no venden de más, seguridad con clave de API y validación de entradas, pruebas de integración, colección de Postman y esta documentación. \\
     \bottomrule
   \end{tabularx}
 \end{table}
+
+\subsection{Qué pide la entrega y dónde se cumple}
+
+\begin{table}[htbp]
+  \centering\small
+  \caption{Requisitos del enunciado y cómo los cubre el sistema.}
+  \label{tab:requisitos}
+  \begin{tabularx}{\textwidth}{L{4.4cm}YL{1.6cm}}
+    \toprule
+    \textbf{Requisito} & \textbf{Cómo se cumple} & \textbf{Sección} \\
+    \midrule
+    Servidor concurrente con al menos tres servicios & \cod{consultar_productos}, \cod{registrar_pedido} y \cod{consultar_historial}, elegidos por un despachador; un hilo por conexión. & 3 y 4 \\
+    Capa de datos persistente y consistente ante acceso concurrente & SQLite con migraciones versionadas; el descuento de existencias es atómico. & 6 y 7 \\
+    Al menos un endpoint REST documentado & Seis endpoints en FastAPI con documentación OpenAPI en \cod{/docs}. & 3 \\
+    Clientes que consumen el sistema completo & \cod{central-cliente} y \cod{central-simulador} por socket; Postman y curl por REST. & 3 \\
+    Cierre de un hueco pendiente & Seguridad: clave de API para escribir y validación de entradas. & 8 \\
+    Documentación de arquitectura & Diagrama de capas final, decisiones de diseño y limitaciones (este documento). & 3, 10 y 12 \\
+    Script de creación del esquema & \cod{src/central/migraciones/0001} a \cod{0003} (\cod{.sql}). & 6 \\
+    Colección de pruebas del endpoint & \cod{postman/central.postman_collection.json} con su entorno. & 11 \\
+    Evidencia de pruebas & Carpeta \cod{tests/} con 28 pruebas automáticas. & 11 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{Hueco elegido y lo que queda fuera}
+
+El enunciado ofrece tres huecos para cerrar: usar procesos en lugar de hilos, añadir un mecanismo básico de seguridad o hacer el modelado UML completo. Elegimos la \textbf{seguridad}. Desde el Taller 2 el sistema expone, por dos interfaces de red, una operación que modifica datos: registrar un pedido descuenta existencias. Si cualquiera puede escribir o enviar datos malformados, la integridad del inventario queda en riesgo. La sección~\ref{sec:seguridad} describe los controles.
+
+El componente de nube queda fuera, como indica el enunciado: el sistema se ejecuta en un solo equipo y no consume servicios en la nube.
+
+% ================================================================ 3
+\seccion{Arquitectura general}
+
+La figura~\ref{fig:capas}, en la página siguiente a esta tabla, muestra el sistema completo. Se lee de arriba hacia abajo: las solicitudes nacen en los clientes, entran por una de las dos puertas, pasan por la capa de servicios y llegan a la base de datos. La etiqueta de cada caja indica en qué entrega nació ese componente.
+
+\begin{table}[htbp]
+  \centering\small
+  \caption{Las cinco capas del sistema.}
+  \label{tab:capas}
+  \begin{tabularx}{\textwidth}{L{2.6cm}YL{4.3cm}}
+    \toprule
+    \textbf{Capa} & \textbf{Qué hace} & \textbf{Dónde está} \\
+    \midrule
+    1. Clientes & Arman la solicitud, la envían y muestran la respuesta. & \cod{cliente.py}, \cod{simulador.py}, Postman, curl \\
+    2. Puntos de entrada & Reciben la conexión, atienden a varios clientes a la vez y revisan que el mensaje tenga el formato correcto. No deciden reglas de negocio. & \cod{servidor.py}, \cod{protocolo.py}, \cod{api.py} \\
+    3. Servicios & Aplican las reglas: qué servicio se pidió, si hace falta clave, si los parámetros son válidos y qué error devolver. & \cod{servicios.py} \\
+    4. Datos & Es el único lugar con SQL. Abre la base, ejecuta las consultas y transacciones y convierte las fallas de la base en errores propios. & \cod{datos.py} \\
+    5. Persistencia & Guarda los datos en disco y lleva el control de la versión del esquema. & \cod{inventario.sqlite}, \cod{migraciones/} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{landscape}
+\begin{figure}[p]
+  \centering
+  \includegraphics[width=\linewidth,height=0.92\textheight,keepaspectratio]{../diagrama-capas.png}
+  \caption{Diagrama de capas final. El archivo editable es \texttt{docs/diagrama-capas.drawio}.}
+  \label{fig:capas}
+\end{figure}
+\end{landscape}
 
 \subsection{Capa 1: clientes}
 
-\cod{central-cliente} (\cod{cliente.py}) expone los subcomandos \cod{productos}, \cod{pedido} e \cod{historial}; la función \cod{solicitar} abre una conexión TCP, envía una trama y devuelve una \cod{Respuesta} o lanza \cod{ErrorCliente} con un código identificable (\cod{timeout}, \cod{conexion_rechazada}, \cod{respuesta_incompleta}, \cod{respuesta_invalida}, \cod{error_conexion} o el código de error enviado por el servidor). \cod{central-simulador} lanza $N$ clientes de socket en paralelo y verifica los resultados; incluye el modo \cod{--pedido}, que verifica la consistencia de las existencias. Los clientes HTTP externos consumen la API REST sin conocer el protocolo de sockets.
+\textbf{central-cliente} es la herramienta de línea de comandos. Tiene un subcomando por servicio (\cod{productos}, \cod{pedido} e \cod{historial}): abre una conexión TCP, envía la solicitud, espera la respuesta y la muestra. Si algo falla en la red (servidor apagado, tiempo agotado, respuesta incompleta) informa un código claro en lugar de una traza de Python.
+
+\textbf{central-simulador} lanza N clientes al mismo tiempo para observar la concurrencia. Tiene tres modos: consultas simultáneas, un cliente lento que no debe bloquear a los demás y pedidos simultáneos sobre un mismo producto (\cod{--pedido}), que comprueba que no haya sobreventa.
+
+Los \textbf{clientes HTTP} (Postman, curl o cualquier otro sistema) usan la API REST y no necesitan conocer nuestro protocolo de sockets.
 
 \subsection{Capa 2: puntos de entrada}
 
-\textbf{Servidor TCP concurrente} (\cod{servidor.py}). La función \cod{servir}, ejecutada por el hilo \cod{aceptador}, llama a \cod{accept()} y crea un hilo \cod{hilo-N} por conexión con destino \cod{atender}. Este lee una trama con \cod{protocolo.recibir}, la valida con \cod{protocolo.validar_solicitud}, delega en \cod{servicios.despachar}, registra la atención y responde. El panel de interfaz de usuario (\cod{panel_servidor.py}) solo visualiza eventos de \cod{logging}; no participa en la lógica.
+\textbf{Servidor TCP concurrente.} Un hilo, llamado aceptador, espera conexiones. Por cada cliente que llega crea un hilo nuevo (\cod{hilo-1}, \cod{hilo-2}, \ldots) que lee una sola solicitud, la atiende, responde y cierra la conexión. El protocolo es simple: un objeto JSON por línea, con tres campos (\cod{servicio}, \cod{parametros} y \cod{clave}). El panel que se ve en la terminal del servidor solo muestra eventos; no participa en la lógica.
 
-\textbf{Protocolo} (\cod{protocolo.py}). Un objeto JSON por línea. La solicitud tiene los campos \cod{servicio}, \cod{parametros} y \cod{clave}; la respuesta es \texttt{\{"tipo": "ok", "atencion": n, "datos": \ldots\}} o \texttt{\{"tipo": "error", "codigo": \ldots, "detalle": \ldots\}}, con \cod{atencion} cuando la atención llegó a registrarse.
-
-\textbf{API REST} (\cod{api.py}). La función \cod{crear_app} construye una aplicación FastAPI sobre una base y una clave concretas. Los endpoints son \texttt{GET /salud}, \texttt{GET /productos}, \texttt{GET /productos/\{producto\_id\}}, \texttt{GET /pedidos}, \texttt{POST /pedidos} y \texttt{GET /atenciones}. Pydantic valida las entradas y FastAPI publica la especificación OpenAPI en \cod{/docs}. Los errores se devuelven con un cuerpo uniforme \texttt{\{"codigo", "detalle"\}}.
-
-\subsection{Capa 3: servicios}
-
-\cod{servicios.py} no conoce sockets ni HTTP. Contiene las funciones de negocio (\cod{consultar_productos}, \cod{obtener_producto}, \cod{registrar_pedido}, \cod{consultar_pedidos}, \cod{consultar_historial}), la autorización (\cod{autorizar}) y el despachador del socket, el diccionario \cod{SERVICIOS} que asocia el nombre de cada servicio con un objeto \cod{Servicio} (función, parámetros admitidos e indicador \cod{requiere_clave}). La API REST invoca directamente las mismas funciones de negocio; el diccionario \cod{SERVICIOS} es exclusivo del socket.
-
-\subsection{Capa 4: datos}
-
-\cod{datos.py} es el único módulo que contiene SQL. Sus operaciones (\cod{listar_productos}, \cod{obtener_producto}, \cod{registrar_pedido}, \cod{listar_pedidos}, \cod{registrar_atencion}, \cod{listar_atenciones}, \cod{verificar}) obtienen una conexión mediante el gestor de contexto \cod{conectar}, que traduce las fallas de la base a \cod{DatosNoDisponibles}. Las excepciones \cod{ProductoInexistente} y \cod{ExistenciasInsuficientes} expresan resultados de negocio de \cod{registrar_pedido}.
-
-\subsection{Capa 5: persistencia}
-
-Una base SQLite en modo WAL. El esquema se crea y evoluciona con los archivos \cod{migraciones/NNNN_*.sql}, aplicados por \cod{central-migrar} y registrados en \cod{esquema_migraciones} (sección~\ref{sec:datos}).
-
-\subsection{Regla de dependencia y sus excepciones}
-
-Cada capa invoca a la inmediatamente inferior. Se registran tres desviaciones, todas acotadas: \cod{servidor.atender} invoca \cod{datos.registrar_atencion} directamente, porque la bitácora de conexiones pertenece al transporte y no es una regla de negocio; \cod{api.py} usa \cod{datos.verificar} para \texttt{GET /salud} y captura \cod{datos.DatosNoDisponibles} para responder 503; y \cod{cliente.py} importa de \cod{servicios} la lectura de la clave y las constantes de límite. Ninguna de ellas introduce SQL fuera de \cod{datos.py}.
-
-\FloatBarrier
-
-% ---------------------------------------------------------------- 3
-\section{Flujo completo de una solicitud}
-
-Se describe el recorrido de la operación de escritura (\cod{registrar_pedido}), que atraviesa todas las capas y es la más exigente en consistencia.
-
-\subsection{Por socket}
+\textbf{API REST.} Está hecha con FastAPI y se ejecuta sobre uvicorn. Ofrece seis endpoints:
 
 \begin{table}[htbp]
-  \centering
-  \small
-  \caption{Recorrido de una solicitud \texttt{registrar\_pedido} por el socket.}
-  \label{tab:flujo-socket}
-  \begin{tabularx}{\textwidth}{rL{4.1cm}Y}
+  \centering\small
+  \caption{Endpoints de la API REST.}
+  \label{tab:endpoints}
+  \begin{tabularx}{\textwidth}{L{4.6cm}YL{3cm}}
     \toprule
-    Paso & Componente & Acción \\
+    \textbf{Método y ruta} & \textbf{Para qué sirve} & \textbf{Respuestas} \\
     \midrule
-    1 & \cod{cliente.solicitar} & Abre una conexión TCP y envía una trama JSON terminada en salto de línea (\cod{protocolo.enviar}); espera la respuesta con \cod{protocolo.recibir}. \\
-    2 & \cod{servidor.servir} (hilo \cod{aceptador}) & Acepta la conexión, le asigna el tiempo máximo de inactividad configurado y lanza el hilo \cod{hilo-N} con destino \cod{atender}. \\
-    3 & \cod{servidor.atender} (\cod{hilo-N}) & Lee una trama de hasta 4096 bytes (\cod{protocolo.recibir}) y valida el sobre (\cod{protocolo.validar_solicitud}): campos admitidos, tipo y longitud de \cod{servicio} y \cod{clave}, y que \cod{parametros} sea un objeto. \\
-    4 & \cod{servicios.despachar} & Busca el servicio en \cod{SERVICIOS}; si \cod{requiere_clave}, llama a \cod{autorizar}; rechaza parámetros no admitidos. \\
-    5 & \cod{Servicio.ejecutar} & Valida tipos y rangos de los parámetros (\cod{_entero}, \cod{_texto}) e invoca \cod{servicios.registrar_pedido} con el canal \cod{"socket"}. \\
-    6 & \cod{servicios.registrar_pedido} y \cod{datos.registrar_pedido} & Abre una conexión, ejecuta en una transacción el descuento condicional de existencias y la inserción en \cod{pedidos}, confirma y cierra. Traduce \cod{ProductoInexistente} y \cod{ExistenciasInsuficientes} a \cod{ErrorServicio}. \\
-    7 & \cod{servidor.atender} & Convierte el resultado en \texttt{\{"tipo": "ok", \ldots\}} o, si hubo \cod{ErrorServicio}, en \texttt{\{"tipo": "error", "codigo": \ldots\}}. El resultado queda como \cod{"ok"} o con el código de error. \\
-    8 & \cod{datos.registrar_atencion} & Inserta en \cod{atenciones} (cliente, hilo, servicio, resultado) con una conexión y una transacción propias. El identificador generado (\cod{lastrowid}) es el \textbf{número de atención}. \\
-    9 & \cod{protocolo.enviar} & Envía la respuesta con el campo \cod{atencion}. Al salir del bloque \texttt{with conexion} se cierra la conexión. \\
+    \cod{GET /salud} & Saber si la API y la base responden. & 200, 503 \\
+    \cod{GET /productos?categoria=} & Listar productos, opcionalmente de una categoría. & 200 \\
+    \cod{GET /productos/{id}} & Consultar un producto. & 200, 404 \\
+    \cod{GET /pedidos?limite=} & Ver los últimos pedidos. & 200 \\
+    \cod{POST /pedidos} & Registrar un pedido. Exige la cabecera \cod{X-API-Key}. & 201, 401, 404, 409, 422 \\
+    \cod{GET /atenciones?limite=} & Ver el historial de atenciones del servidor de sockets. & 200 \\
     \bottomrule
   \end{tabularx}
 \end{table}
 
-Ejemplo de intercambio (una trama por línea; la clave se omite):
+FastAPI valida las entradas con Pydantic y genera la documentación interactiva en \cod{/docs}. Todos los errores tienen la misma forma: \cod{{"codigo": "...", "detalle": "..."}}.
+
+\subsection{Capa 3: servicios}
+
+Esta capa no sabe nada de sockets ni de HTTP; solo recibe datos ya leídos y aplica las reglas. Tiene tres partes:
+
+\begin{itemize}
+  \item \textbf{Las funciones de negocio}: consultar productos, obtener un producto, registrar un pedido, consultar pedidos y consultar el historial. La API REST llama a estas funciones directamente.
+  \item \textbf{El despachador}, que solo usa el socket. Es un diccionario (\cod{SERVICIOS}) donde cada nombre de servicio apunta a la función que lo resuelve, a los parámetros que admite y a si exige clave. Para atender una solicitud, el servidor busca el nombre en el diccionario; no hay una cadena de \cod{if}. Añadir un servicio es añadir una entrada.
+  \item \textbf{La autorización} (\cod{autorizar}), que compara la clave recibida con la configurada.
+\end{itemize}
+
+\subsection{Capa 4: datos}
+
+\cod{datos.py} es el único módulo que contiene SQL. Cada operación abre su propia conexión a la base, hace su trabajo y la cierra. Si la base no se puede abrir o no responde, el módulo lanza un error propio (\cod{DatosNoDisponibles}) que las capas de arriba saben convertir en una respuesta clara. La sección~\ref{sec:datos} explica esta capa en detalle.
+
+\subsection{Capa 5: persistencia}
+
+Un archivo SQLite, \cod{inventario.sqlite}, configurado en modo WAL para que se pueda leer mientras otro escribe. El esquema se crea y se actualiza con migraciones numeradas que se aplican con el comando \cod{central-migrar}.
+
+\subsection{Regla de dependencia y sus excepciones}
+
+Cada capa llama solo a la de abajo. Hay tres excepciones, conocidas y acotadas:
+
+\begin{itemize}
+  \item el servidor de sockets escribe directamente en la tabla de atenciones (\cod{datos.registrar_atencion}), porque esa bitácora pertenece al transporte y no es una regla de negocio;
+  \item la API usa \cod{datos.verificar} para \cod{GET /salud} y reconoce \cod{DatosNoDisponibles} para responder 503;
+  \item el cliente reutiliza de \cod{servicios.py} la lectura de la clave y los límites de los parámetros.
+\end{itemize}
+
+Ninguna de las tres pone SQL fuera de \cod{datos.py}.
+
+% ================================================================ 4
+\seccion{Recorrido de una solicitud}
+
+Para entender cómo colaboran las capas conviene seguir la operación más completa: registrar un pedido. Es la única que escribe datos de negocio y la que más cuidado exige con la concurrencia. La figura~\ref{fig:flujo} muestra el recorrido por socket con todos sus pasos; aquí se resume en siete.
+
+\subsection{Por socket}
+
+\begin{enumerate}
+  \item \textbf{El cliente envía la solicitud.} Abre una conexión TCP al puerto 5050 y manda una línea JSON con el servicio, los parámetros y la clave.
+  \item \textbf{El servidor la recibe en un hilo propio.} El hilo aceptador acepta la conexión, le fija un tiempo máximo de espera (2 segundos por defecto) y crea un hilo solo para ese cliente.
+  \item \textbf{Se revisa el formato.} El hilo lee la línea (como máximo 4096 bytes) y comprueba que sea JSON válido, que solo traiga los campos permitidos y que cada uno tenga el tipo y el tamaño esperados.
+  \item \textbf{El despachador elige el servicio.} Busca el nombre en \cod{SERVICIOS}. Como \cod{registrar_pedido} exige clave, primero la comprueba; después rechaza parámetros que no correspondan y valida tipos y rangos (por ejemplo, la cantidad debe estar entre 1 y 100).
+  \item \textbf{La capa de datos registra el pedido.} En una sola transacción descuenta las existencias, solo si alcanzan, e inserta el pedido. Si el producto no existe o no hay suficientes unidades, no se cambia nada y se devuelve el motivo.
+  \item \textbf{El servidor anota la atención.} Inserta una fila en la tabla \cod{atenciones} (cliente, hilo, servicio y resultado). El identificador de esa fila es el \textbf{número de atención}.
+  \item \textbf{El cliente recibe la respuesta.} El servidor envía el resultado con el número de atención y cierra la conexión.
+\end{enumerate}
+
+\begin{landscape}
+\begin{figure}[p]
+  \centering
+  \includegraphics[width=\linewidth,height=0.92\textheight,keepaspectratio]{../diagrama-flujo-pedido.png}
+  \caption{Recorrido de \texttt{registrar\_pedido} por socket. El archivo editable es \texttt{docs/diagrama-flujo-pedido.drawio}.}
+  \label{fig:flujo}
+\end{figure}
+\end{landscape}
+
+Un ejemplo real del intercambio (la clave se omite):
 
 \begin{lstlisting}
 -> {"servicio": "registrar_pedido", "parametros": {"producto_id": 3, "cantidad": 2}, "clave": "..."}
@@ -218,410 +320,499 @@ Ejemplo de intercambio (una trama por línea; la clave se omite):
 <- {"tipo": "error", "codigo": "existencias_insuficientes", "detalle": "...", "atencion": 13}
 \end{lstlisting}
 
-La atención se registra tanto con el resultado \cod{ok} como ante cualquier \cod{ErrorServicio} (\cod{servicio_desconocido}, \cod{no_autorizado}, \cod{parametros_invalidos}, \cod{producto_inexistente}, \cod{existencias_insuficientes}); por eso un intento no autorizado deja rastro en \cod{atenciones}. No se registra cuando la trama es inválida (\cod{solicitud_invalida}, que se produce antes del despacho) ni cuando la base no está disponible (\cod{datos_no_disponibles}), pues en ese caso tampoco puede escribirse la bitácora. Si el cliente excede el tiempo máximo de inactividad o se desconecta, el servidor cierra solo esa conexión.
+\textbf{¿Cuándo queda registrada la atención?} Siempre que la solicitud llega al despachador, termine bien o con un error de negocio (clave incorrecta, parámetros inválidos, producto inexistente o sin existencias). Por eso un intento no autorizado también deja rastro. No se registra en dos casos: cuando el mensaje ni siquiera tiene un formato válido, porque se rechaza antes de llegar al despachador, y cuando la base no está disponible, porque tampoco se puede escribir la bitácora.
 
-El orden de las comprobaciones en \cod{despachar} es deliberado: la autorización precede a la validación de parámetros, de modo que un cliente sin clave no obtiene información sobre qué parámetros se aceptarían.
+El orden de las comprobaciones es intencional: la clave se revisa antes que los parámetros, para que un cliente sin permiso no pueda averiguar qué parámetros acepta el servicio.
 
-\subsection{Por REST}
+\subsection{Por la API REST}
 
-\begin{table}[htbp]
-  \centering
-  \small
-  \caption{Recorrido de una solicitud \texttt{POST /pedidos}.}
-  \label{tab:flujo-rest}
-  \begin{tabularx}{\textwidth}{rL{4.1cm}Y}
-    \toprule
-    Paso & Componente & Acción \\
-    \midrule
-    1 & Cliente HTTP & Envía \texttt{POST /pedidos} con la cabecera \cod{X-API-Key} y el cuerpo \texttt{\{"producto\_id", "cantidad"\}}. \\
-    2 & \cod{uvicorn} & Atiende la conexión HTTP y ejecuta el endpoint (una función síncrona) en un hilo de su pool. \\
-    3 & FastAPI (\cod{api.crear_app}) & Resuelve la ruta, valida el cuerpo con el modelo \cod{NuevoPedido} (\cod{producto_id} de 1 a $2^{31}-1$; \cod{cantidad} de 1 a 100) y resuelve la dependencia \cod{exigir_clave}, que invoca \cod{servicios.autorizar}. \\
-    4 & \cod{api.registrar_pedido} & Invoca \cod{servicios.registrar_pedido} con el canal \cod{"rest"}. \\
-    5 & \cod{servicios} y \cod{datos} & Igual que el paso 6 de la tabla~\ref{tab:flujo-socket}: transacción única con descuento condicional e inserción del pedido. \\
-    6 & FastAPI & Serializa \cod{PedidoRegistrado} con estado 201. Las excepciones se traducen en los manejadores: \cod{ErrorServicio} a 401, 404, 409 o 422; \cod{DatosNoDisponibles} a 503; \cod{RequestValidationError} a 422. \\
-    \bottomrule
-  \end{tabularx}
-\end{table}
+Por REST solo cambia la entrada. uvicorn recibe la petición \cod{POST /pedidos} y ejecuta el endpoint en un hilo de su propio grupo de hilos. FastAPI valida el cuerpo (\cod{producto_id} y \cod{cantidad}) y la cabecera \cod{X-API-Key}, y llama a la misma función \cod{servicios.registrar_pedido}. Desde ahí el recorrido es idéntico al del socket.
 
-Las diferencias con el socket son tres: la API \textbf{no} registra una atención (el historial \texttt{GET /atenciones} muestra únicamente las atenciones del servidor de sockets); el pedido queda con \texttt{canal = 'rest'}; y la validación estructural de las entradas la realiza Pydantic en lugar de \cod{protocolo.py} y de los validadores del despachador.
+Hay tres diferencias con el socket: la API no registra atenciones; el pedido queda marcado con \cod{canal = 'rest'}; y la validación del formato la hace Pydantic en lugar de \cod{protocolo.py}. Las respuestas usan códigos HTTP estándar: 201 si se registró, 401 sin clave válida, 404 si el producto no existe, 409 si no alcanzan las existencias y 422 si la entrada es inválida.
 
-\FloatBarrier
+% ================================================================ 5
+\seccion{Origen de cada componente}
 
-% ---------------------------------------------------------------- 4
-\section{Origen de cada componente}
+La tabla~\ref{tab:origen} indica en qué entrega nació cada parte y cómo cambió hasta llegar a la versión final.
 
 {\small
-\begin{longtable}{L{5.2cm}L{3.2cm}L{6.3cm}}
+\begin{longtable}{L{5cm}L{2.6cm}L{6.9cm}}
 \caption{Entrega en la que se introdujo cada componente.}\label{tab:origen}\\
 \toprule
-    Componente & Entrega & Observación \\
+\textbf{Componente} & \textbf{Entrega} & \textbf{Qué cambió después} \\
 \midrule
 \endfirsthead
 \toprule
-    Componente & Entrega & Observación \\
+\textbf{Componente} & \textbf{Entrega} & \textbf{Qué cambió después} \\
 \midrule
 \endhead
 \bottomrule
 \endfoot
-    Consulta de productos por categoría (\cod{consultar_productos}, \cod{datos.listar_productos}, tabla \cod{productos}) & Parcial & En el Taller 1 residía en \cod{inventario.py}; ahora pasa por servicios y datos, y la tabla añade la restricción \texttt{CHECK (existencias >= 0)}. \\
-    Formato JSON por línea y límite de trama de 4096 bytes (\cod{protocolo.py}) & Parcial y Taller 1 & El sobre con \cod{servicio} y \cod{parametros} se incorpora en el Taller 2; el campo \cod{clave} y su validación, en el Proyecto final. \\
-    Hilo \cod{aceptador}, hilo por conexión, timeout por cliente y cierre ordenado (\cod{servidor.py}) & Taller 1 & Se conservan; \cod{atender} pasa a despachar servicios y a registrar la atención en la base. \\
-    Número de atención & Taller 1 (concepto), Taller 2 (persistencia) & Contador en memoria protegido con \cod{Lock} en el Taller 1; ahora lo asigna la base mediante \cod{AUTOINCREMENT} en la tabla \cod{atenciones}. \\
-    Despachador \cod{SERVICIOS} y tres servicios (\cod{consultar_productos}, \cod{registrar_pedido}, \cod{consultar_historial}) & Taller 2 & Cumple el requisito de al menos tres servicios distintos. \\
-    Capa de datos (\cod{datos.py}), migraciones y tablas \cod{pedidos}, \cod{atenciones} y \cod{esquema_migraciones} & Taller 2 & Reemplaza el archivo de registro y el contador del Taller 1. \\
-    API REST (\cod{api.py}) & Taller 2 & Segunda puerta de entrada a los mismos servicios y datos. \\
-    Cliente con tres subcomandos (\cod{cliente.py}) & Taller 2 & Parte del cliente del Parcial y del Taller 1. \\
-    Clave de API, \cod{hmac.compare_digest} y validación de entradas en cada frontera & Proyecto final & Cierre del hueco de seguridad. \\
-    Descuento atómico de existencias bajo concurrencia & Proyecto final & Sentencia \cod{UPDATE} condicional dentro de \cod{datos.registrar_pedido}. \\
-    Modo \cod{--pedido} del simulador (\cod{simulacion.py}, \cod{simulador.py}) & Proyecto final & El simulador de consultas concurrentes procede del Taller 1. \\
-    Pruebas de integración (\cod{tests/}) y colección de Postman (\cod{postman/}) & Proyecto final & Sección~\ref{sec:pruebas}. \\
+Consulta de productos por categoría y tabla \cod{productos} & Parcial & Ahora pasa por las capas de servicios y datos, y la tabla impide existencias negativas. \\
+Protocolo de un JSON por línea, con límite de 4096 bytes & Parcial y Taller 1 & El Taller 2 añadió los campos \cod{servicio} y \cod{parametros}; el proyecto final, el campo \cod{clave} y su validación. \\
+Hilo aceptador, un hilo por conexión, tiempo máximo de espera y cierre ordenado & Taller 1 & Se conservan. Cada hilo ahora despacha servicios y registra la atención en la base. \\
+Número de atención & Taller 1 (idea) y Taller 2 (persistencia) & Antes era un contador en memoria con \cod{Lock}; ahora lo genera la base al insertar en \cod{atenciones}. \\
+Despachador y tres servicios & Taller 2 & Cumple el requisito de al menos tres servicios distintos. \\
+Capa de datos, migraciones y tablas \cod{pedidos}, \cod{atenciones} y \cod{esquema_migraciones} & Taller 2 & Reemplazan el archivo de registro y el contador del Taller 1. \\
+API REST & Taller 2 & Segunda puerta a los mismos servicios y datos. \\
+Cliente con tres subcomandos & Taller 2 & Parte del cliente del Parcial y del Taller 1. \\
+Clave de API y validación de entradas en cada frontera & Proyecto final & Cierre del hueco de seguridad. \\
+Descuento atómico de existencias & Proyecto final & Una sentencia \cod{UPDATE} condicional en \cod{datos.registrar_pedido}. \\
+Modo \cod{--pedido} del simulador & Proyecto final & El simulador de consultas viene del Taller 1. \\
+Pruebas de integración y colección de Postman & Proyecto final & Sección~\ref{sec:pruebas}. \\
 \end{longtable}
 }
 
-\FloatBarrier
-
-% ---------------------------------------------------------------- 5
-\section{Capa de datos}
+% ================================================================ 6
+\seccion{Capa de datos}
 \label{sec:datos}
 
-\subsection{Esquema}
+\subsection{Modelo de datos}
 
-Las migraciones \cod{0001_productos.sql}, \cod{0002_productos_iniciales.sql} y \cod{0003_pedidos_y_atenciones.sql} definen tres tablas; la cuarta, \cod{esquema_migraciones}, la crea el ejecutor de migraciones.
+La base tiene cuatro tablas. Las tres primeras las crean las migraciones; la cuarta la crea el propio ejecutor de migraciones para saber cuáles ya aplicó.
 
 \begin{table}[htbp]
-  \centering
-  \small
-  \caption{Tablas y restricciones.}
+  \centering\small
+  \caption{Tablas de la base de datos.}
   \label{tab:esquema}
-  \begin{tabularx}{\textwidth}{L{2.7cm}L{4.5cm}Y}
+  \begin{tabularx}{\textwidth}{L{2.9cm}L{4.4cm}Y}
     \toprule
-    Tabla & Columnas & Restricciones e índices \\
+    \textbf{Tabla} & \textbf{Qué guarda} & \textbf{Reglas que impone la base} \\
     \midrule
-    \cod{productos} & \cod{id}, \cod{nombre}, \cod{categoria}, \cod{existencias} & Clave primaria \cod{id}; todas las columnas \texttt{NOT NULL}; \texttt{CHECK (existencias >= 0)}; índice \cod{idx_productos_categoria}. \\
-    \cod{pedidos} & \cod{id}, \cod{producto_id}, \cod{cantidad}, \cod{canal}, \cod{creado_en} & \cod{id} \texttt{INTEGER PRIMARY KEY AUTOINCREMENT}; \cod{producto_id} referencia a \cod{productos(id)}; \texttt{CHECK (cantidad > 0)}; \texttt{CHECK (canal IN ('socket', 'rest'))}; \cod{creado_en} por defecto en UTC; índice \cod{idx_pedidos_producto}. \\
-    \cod{atenciones} & \cod{id}, \cod{cliente}, \cod{hilo}, \cod{servicio}, \cod{resultado}, \cod{registrada_en} & \cod{id} \texttt{INTEGER PRIMARY KEY AUTOINCREMENT} (el número de atención); columnas \texttt{NOT NULL}; \cod{registrada_en} por defecto en UTC. \\
-    \cod{esquema_migraciones} & \cod{version}, \cod{nombre}, \cod{aplicada_en} & \cod{version} clave primaria; \cod{aplicada_en} por defecto en UTC. \\
+    \cod{productos} & El catálogo: nombre, categoría y existencias. & Las existencias nunca pueden ser negativas (\cod{CHECK (existencias >= 0)}). Índice por categoría. \\
+    \cod{pedidos} & Cada pedido: producto, cantidad, canal (socket o REST) y fecha. & El producto debe existir (clave foránea). La cantidad debe ser mayor que 0 y el canal, \cod{socket} o \cod{rest}. \\
+    \cod{atenciones} & Cada solicitud atendida por el servidor de sockets: cliente, hilo, servicio, resultado y fecha. & Su identificador autoincremental es el número de atención y nunca se reutiliza. \\
+    \cod{esquema_migraciones} & Qué migraciones se han aplicado y cuándo. & Una fila por versión. \\
     \bottomrule
   \end{tabularx}
 \end{table}
 
-La integridad referencial entre \cod{pedidos} y \cod{productos} solo se aplica si cada conexión ejecuta \texttt{PRAGMA foreign\_keys = ON}, ya que SQLite lo desactiva por defecto y el ajuste es por conexión; \cod{datos.conectar} lo ejecuta al abrir cada una. Las restricciones \cod{CHECK} constituyen una segunda línea de defensa: aun si una ruta de código omitiera la validación, la base rechazaría existencias negativas, cantidades no positivas y canales desconocidos.
+Las reglas \cod{CHECK} y la clave foránea son una segunda línea de defensa. Aunque una parte del código olvidara validar, la base rechazaría existencias negativas, cantidades no positivas o canales desconocidos. SQLite solo hace cumplir las claves foráneas si cada conexión lo activa (\cod{PRAGMA foreign_keys = ON}); \cod{datos.py} lo hace al abrir cada una.
 
-\subsection{Migraciones versionadas y su registro}
+\subsection{Migraciones}
 
-Cada migración es un archivo \cod{NNNN_descripcion.sql} del paquete \cod{central.migraciones}. El módulo \cod{migraciones/__init__.py} opera así:
-
-\begin{itemize}
-  \item \cod{disponibles} enumera los archivos que cumplen el patrón \cod{NNNN_[a-z0-9_]+.sql} mediante \cod{importlib.resources}, los ordena por versión y falla si dos comparten número.
-  \item \cod{migrar} crea la base si no existe, activa el modo WAL, crea \cod{esquema_migraciones} si falta y aplica, en orden, cada migración cuya versión no figure en esa tabla. Cada migración se ejecuta como un único script \texttt{BEGIN IMMEDIATE; <SQL de la migración>; INSERT INTO esquema\_migraciones \ldots; COMMIT;}, de modo que el cambio de esquema y su registro son atómicos; ante un error se revierte y se propaga.
-  \item \cod{pendientes} abre la base en modo de solo lectura (\cod{mode=ro}) y devuelve las migraciones sin aplicar; si el archivo no existe devuelve todas y no lo crea.
-  \item \cod{central-migrar} (\cod{migraciones.main}) imprime las migraciones aplicadas y termina con código 1 si alguna falla.
-\end{itemize}
-
-\cod{servidor.main} y \cod{api.main} consultan \cod{pendientes} antes de arrancar y se niegan a iniciar si hay migraciones sin aplicar o si la base no existe. De este modo el esquema solo cambia por una acción explícita y nunca como efecto lateral del arranque. La regla de que una migración aplicada no se edita (los cambios van en una nueva) está documentada en el módulo, pero el ejecutor no la verifica: registra únicamente versión y nombre, sin suma de comprobación del contenido.
-
-\subsection{Modo WAL}
-
-\cod{migrar} ejecuta \texttt{PRAGMA journal\_mode = WAL}. Este modo se almacena en el archivo de la base, por lo que lo heredan todas las conexiones posteriores, incluidas las de los dos procesos del sistema. En WAL, los lectores no bloquean al escritor ni este a los lectores; las escrituras, en cambio, siguen serializadas (un único escritor a la vez). Es la propiedad que permite que el servidor de sockets y la API compartan el mismo archivo.
-
-\subsection{Conexión por operación y \texttt{mode=rw}}
-
-\cod{datos.conectar} abre una conexión nueva en cada operación y la cierra al terminar. La razón es que una conexión de \cod{sqlite3} no puede usarse desde un hilo distinto del que la creó (\cod{check_same_thread}): con un hilo por conexión de socket y un pool de hilos en uvicorn, compartir una conexión exigiría sincronización adicional. El costo asumido es abrir el archivo en cada operación, aceptable para una base local.
-
-La conexión se abre con el URI \cod{file:<ruta>?mode=rw}. A diferencia del modo predeterminado (\cod{rwc}), \cod{rw} no crea el archivo si no existe: si la base desaparece con el servidor en marcha, la operación falla con \cod{sqlite3.OperationalError}, que \cod{conectar} traduce a \cod{DatosNoDisponibles}, en lugar de crear silenciosamente una base vacía con respuestas engañosas. La prueba \cod{test_base_no_disponible_se_informa_y_el_servidor_sigue_atendiendo} comprueba explícitamente que el archivo no reaparece. Además, \cod{conectar} fija un tiempo de espera de bloqueo de 5 segundos (\cod{ESPERA_BLOQUEO}), activa \cod{foreign_keys} y usa \cod{sqlite3.Row} como fábrica de filas.
-
-La traducción de errores respeta una distinción: \cod{IntegrityError} y \cod{ProgrammingError} se relanzan tal cual por ser defectos de programación o de datos y no de disponibilidad; cualquier otro \cod{sqlite3.DatabaseError} (archivo dañado, base bloqueada más allá del tiempo de espera) se convierte en \cod{DatosNoDisponibles}.
-
-\FloatBarrier
-
-% ---------------------------------------------------------------- 6
-\section{Concurrencia y consistencia}
-\label{sec:concurrencia}
-
-\subsection{Modelo de ejecución}
+Una migración es un archivo SQL numerado que lleva el esquema de una versión a la siguiente. Hay tres:
 
 \begin{itemize}
-  \item \textbf{Servidor de sockets.} El hilo \cod{aceptador} atiende \cod{accept()} y crea un hilo \cod{hilo-N} por conexión. Cada hilo gestiona exactamente una solicitud (sección~\ref{sec:decisiones}). El único estado mutable compartido en Python es la lista de hilos de \cod{servir}, que solo toca el hilo \cod{aceptador} y sirve para el cierre ordenado.
-  \item \textbf{API REST.} Los endpoints son funciones síncronas, por lo que uvicorn (a través de Starlette) las ejecuta en un pool de hilos. El tamaño del pool es el predeterminado de la biblioteca; el proyecto no lo configura.
-  \item \textbf{Dos procesos.} El servidor de sockets y la API son procesos independientes que acceden al mismo archivo SQLite. Cada hilo, en cualquiera de los dos procesos, usa su propia conexión.
+  \item \cod{0001_productos.sql}: crea la tabla de productos, heredada de las entregas anteriores;
+  \item \cod{0002_productos_iniciales.sql}: carga los cinco productos iniciales;
+  \item \cod{0003_pedidos_y_atenciones.sql}: crea las tablas de pedidos y de atenciones.
 \end{itemize}
 
-\subsection{Por qué no hay un \texttt{Lock} de Python sobre la base}
-
-En el Taller 1 el \cod{Lock} era necesario porque el recurso compartido (contador y archivo) vivía en la memoria de un proceso. En esta versión el estado compartido reside en la base, y se ha preferido apoyarse en sus garantías por tres razones:
+El comando \cod{central-migrar} funciona así:
 
 \begin{enumerate}
-  \item \textbf{Un \cod{Lock} solo protege un proceso.} El servidor de sockets y la API son procesos distintos; un candado de Python en uno de ellos no impide que el otro modifique la misma fila. Las garantías de la base valen para ambos.
-  \item \textbf{SQLite serializa las escrituras.} Dos transacciones de escritura no se ejecutan a la vez; la segunda espera hasta \cod{ESPERA_BLOQUEO}.
-  \item \textbf{La operación crítica es una sola sentencia.} Leer el saldo en una sentencia y escribir el nuevo en otra abre una ventana en la que dos pedidos podrían partir del mismo saldo. \cod{datos.registrar_pedido} elimina esa ventana:
+  \item crea la base si no existe y activa el modo WAL;
+  \item lee la tabla \cod{esquema_migraciones} para saber qué versiones ya se aplicaron;
+  \item aplica en orden las que faltan. Cada migración y su registro van en la misma transacción, así que una migración se aplica completa o no se aplica.
 \end{enumerate}
 
-\begin{minipage}{\textwidth}
+El servidor y la API comprueban al arrancar que no haya migraciones pendientes; si las hay, se niegan a iniciar. Así el esquema solo cambia cuando alguien ejecuta \cod{central-migrar}, nunca como efecto secundario de arrancar un programa.
+
+\subsection{Cómo se conecta el código a la base}
+
+\textbf{Una conexión por operación.} Cada consulta o escritura abre su conexión y la cierra al terminar. La razón es práctica: una conexión de \cod{sqlite3} no se puede usar desde un hilo distinto del que la creó, y el sistema tiene muchos hilos (uno por cliente en el socket y un grupo de hilos en uvicorn). Compartir conexiones habría exigido sincronización adicional. El costo, abrir el archivo en cada operación, es bajo para una base local.
+
+\textbf{Modo \cod{rw}: no crear una base vacía por error.} La conexión se abre en modo lectura y escritura sin permiso para crear el archivo. Si la base desaparece con el servidor en marcha, la operación falla con un error claro en lugar de crear silenciosamente una base vacía y responder datos falsos (por ejemplo, «no hay productos»).
+
+\textbf{Espera ante bloqueos.} Si otra conexión está escribiendo, una escritura espera hasta 5 segundos antes de rendirse.
+
+\textbf{Modo WAL.} En el modo normal de SQLite, quien escribe bloquea también a quien lee. En modo WAL los lectores no esperan al escritor ni el escritor a los lectores; las escrituras siguen siendo de una en una. El modo se guarda en el propio archivo, así que lo heredan el servidor de sockets y la API, que son dos procesos distintos sobre la misma base.
+
+\textbf{Traducción de errores.} Las fallas de disponibilidad (archivo ausente, dañado o bloqueado demasiado tiempo) se convierten en \cod{DatosNoDisponibles}. Los errores de integridad o de programación no se disfrazan: se dejan pasar, porque indican un defecto que hay que corregir y no un problema de disponibilidad.
+
+% ================================================================ 7
+\seccion{Concurrencia y consistencia}
+\label{sec:concurrencia}
+
+\subsection{Quién trabaja en paralelo}
+
+\begin{itemize}
+  \item \textbf{Servidor de sockets:} un hilo aceptador y un hilo por cada cliente conectado. Cada hilo atiende una sola solicitud y termina.
+  \item \textbf{API REST:} uvicorn ejecuta los endpoints en su propio grupo de hilos.
+  \item \textbf{Dos procesos:} el servidor de sockets y la API son programas separados que trabajan sobre el mismo archivo SQLite. Cada hilo, en cualquiera de los dos, usa su propia conexión.
+\end{itemize}
+
+En la memoria de Python casi no hay estado compartido: el único es la lista de hilos del servidor, que solo toca el hilo aceptador para poder hacer el cierre ordenado. El estado que importa, las existencias y los pedidos, vive en la base.
+
+\subsection{El problema: la sobreventa}
+
+Supongamos que queda una sola unidad de un producto y llegan dos pedidos casi al mismo tiempo. Si el código hiciera la operación en dos pasos, primero leer las existencias y después restar, podría pasar esto:
+
+\begin{enumerate}
+  \item el pedido A lee «queda 1»;
+  \item el pedido B lee «queda 1»;
+  \item A resta y confirma;
+  \item B resta y confirma.
+\end{enumerate}
+
+Se vendieron dos unidades cuando solo había una. El error está en el hueco entre leer y escribir: otro pedido puede colarse en medio.
+
+\subsection{La solución: comprobar y restar en una sola sentencia}
+
+\cod{datos.registrar_pedido} elimina ese hueco: la condición y el descuento van en la misma sentencia SQL.
+
 \begin{lstlisting}[language=Python]
 with conectar(ruta) as bd, bd:   # el segundo `with` confirma o revierte
     saldo = bd.execute(
         "UPDATE productos SET existencias = existencias - ? "
         "WHERE id = ? AND existencias >= ? RETURNING existencias",
         (cantidad, producto_id, cantidad)).fetchone()
-    if saldo is None:            # no hubo fila: no existe el producto o no alcanza
-        ...                      # se distingue con un SELECT y se lanza la excepcion
+    if saldo is None:            # no se tocó ninguna fila: no existe o no alcanza
+        ...                      # se averigua cuál de los dos casos fue y se informa
     pedido = bd.execute(
         "INSERT INTO pedidos (producto_id, cantidad, canal) VALUES (?, ?, ?) "
         "RETURNING id, producto_id, cantidad, canal, creado_en", ...).fetchone()
 \end{lstlisting}
-\end{minipage}
 
-La condición \texttt{existencias >= ?} se evalúa y el descuento se aplica en la misma sentencia; \cod{RETURNING} devuelve el saldo resultante sin una lectura posterior. El \cod{UPDATE} y el \cod{INSERT} en \cod{pedidos} comparten transacción: si el \cod{INSERT} falla, se revierte también el descuento. La consulta que distingue entre producto inexistente y existencias insuficientes solo se ejecuta cuando el \cod{UPDATE} no afectó ninguna fila, es decir, después de que la decisión de negocio ya fue tomada de forma atómica; únicamente sirve para informar el motivo.
+La sentencia dice: «resta la cantidad, pero solo si las existencias alcanzan». SQLite ejecuta las escrituras de una en una, así que dos pedidos no pueden evaluar esa condición sobre el mismo saldo. Si no alcanza, la sentencia no modifica ninguna fila y el pedido se rechaza. \cod{RETURNING} devuelve el saldo resultante sin hacer otra lectura.
 
-\textbf{Número de atención.} \cod{registrar_atencion} inserta una fila y devuelve \cod{cursor.lastrowid}. El identificador lo genera la base con \cod{AUTOINCREMENT}: es único, monótono y no se reutiliza aunque se borren filas. \cod{lastrowid} pertenece a la conexión que ejecutó el \cod{INSERT}; como cada hilo usa su propia conexión, las inserciones concurrentes no se confunden.
+El descuento y la inserción del pedido van en la misma transacción: si la inserción fallara, el descuento también se desharía. La consulta que distingue entre «el producto no existe» y «no alcanzan las existencias» se ejecuta después, cuando la decisión ya está tomada; solo sirve para explicar el motivo del rechazo.
 
-\subsection{Verificación}
+\subsection{Por qué no usamos un \texttt{Lock} de Python}
+
+En el Taller 1 el candado era necesario porque el recurso compartido (un contador y un archivo) vivía en la memoria de un solo proceso. Ahora no sirve, por tres razones:
+
+\begin{enumerate}
+  \item \textbf{Un \cod{Lock} solo protege dentro de un proceso.} El servidor de sockets y la API son procesos distintos; un candado en uno no impide que el otro modifique la misma fila. La base, en cambio, es común a los dos.
+  \item \textbf{SQLite ya ordena las escrituras.} Dos transacciones de escritura nunca se ejecutan a la vez.
+  \item \textbf{La operación crítica es una sola sentencia.} No hay un hueco entre leer y escribir que proteger.
+\end{enumerate}
+
+\subsection{El número de atención}
+
+Cada atención es una fila nueva en \cod{atenciones}, y su identificador lo genera la base con \cod{AUTOINCREMENT}: es único, crece siempre y no se reutiliza aunque se borren filas. Cada hilo lee el número generado en su propia conexión (\cod{lastrowid}), así que dos inserciones simultáneas nunca se confunden. Ya no hace falta un contador protegido con candado.
+
+\subsection{Cómo lo comprobamos}
 
 \begin{itemize}
-  \item \cod{test_pedidos_simultaneos_no_venden_mas_existencias_de_las_que_hay} lanza 20 pedidos simultáneos de una unidad sobre el producto 3 (7 existencias). Verifica 7 confirmaciones, 13 rechazos con \cod{existencias_insuficientes}, que los saldos devueltos a los confirmados son exactamente $\{0,\dots,6\}$ (cada pedido vio un saldo distinto: no se perdió ninguna actualización) y que las existencias finales son 0.
-  \item \cod{test_atenciones_concurrentes_reciben_numeros_unicos_y_persistidos} lanza 50 clientes simultáneos y verifica que los 50 números de atención son distintos y coinciden con los almacenados en \cod{atenciones}.
-  \item \cod{test_clientes_simultaneos_se_atienden_en_paralelo} usa 8 clientes y una demora simulada de 0,5 s por solicitud: un servidor iterativo tardaría 4 s y la prueba exige menos de 1,5 s.
-  \item El simulador reproduce la prueba de pedidos desde la línea de órdenes: \texttt{central-simulador -{}-pedido 3 -n 20}, sobre una base recién migrada y con el servidor en marcha, debe informar 7 pedidos confirmados, 13 rechazados por existencias insuficientes y saldos restantes distintos entre sí; si dos pedidos devuelven el mismo saldo, lo informa como actualización perdida (\cod{test_saldo_repetido_se_informa_como_actualizacion_perdida}). Estos resultados son los afirmados por \cod{test_pedidos_concurrentes_no_pierden_actualizaciones}.
+  \item \textbf{Sin sobreventa.} Una prueba lanza 20 pedidos simultáneos de una unidad sobre un producto con 7 existencias. El resultado esperado, y obtenido, es: 7 pedidos confirmados, 13 rechazados por existencias insuficientes, saldos devueltos del 6 al 0 sin repetir ninguno y existencias finales en 0. Si dos pedidos hubieran visto el mismo saldo, algún número se repetiría.
+  \item \textbf{Números de atención únicos.} 50 clientes simultáneos reciben 50 números distintos, iguales a los guardados en la base.
+  \item \textbf{Atención en paralelo.} 8 clientes con una demora simulada de 0,5 segundos cada uno terminan en menos de 1,5 segundos; un servidor que los atendiera de uno en uno tardaría 4.
+  \item \textbf{En vivo.} \cod{central-simulador --pedido 3 -n 20}, sobre una base recién migrada, muestra el mismo resultado: 7 confirmados y 13 rechazados. Si dos pedidos devuelven el mismo saldo lo marca como actualización perdida, y si el producto ya estaba agotado declara la prueba no concluyente en lugar de darla por buena.
 \end{itemize}
 
-\FloatBarrier
-
-% ---------------------------------------------------------------- 7
-\section{Seguridad}
+% ================================================================ 8
+\seccion{Seguridad}
 \label{sec:seguridad}
 
-\subsection{Alcance y amenaza considerada}
+\subsection{Qué protegemos y de qué}
 
-El sistema acepta conexiones de red sin identificación previa y expone una operación que altera datos. La amenaza considerada es un cliente no autorizado o malformado que intente (a) registrar pedidos sin permiso, (b) agotar recursos del servidor con tramas excesivas o lentas, (c) inyectar SQL a través de los parámetros, o (d) obtener información interna a partir de los mensajes de error. Se trata de un mecanismo básico de seguridad, no de un perfil completo de autenticación.
+El sistema acepta conexiones de red sin identificar a nadie y ofrece una operación que modifica datos. Consideramos un cliente no autorizado o malintencionado que intente:
+
+\begin{enumerate}[label=\alph*)]
+  \item registrar pedidos sin permiso;
+  \item agotar los recursos del servidor con mensajes enormes o muy lentos;
+  \item inyectar SQL a través de los parámetros;
+  \item obtener información interna a partir de los mensajes de error.
+\end{enumerate}
+
+Es un mecanismo básico de seguridad, como pide el enunciado, no un sistema completo de usuarios y permisos.
 
 \subsection{Controles implementados}
 
 {\small
-\begin{longtable}{L{3.2cm}L{4.3cm}L{7.2cm}}
-\caption{Controles de seguridad y su ubicación en el código.}\label{tab:seguridad}\\
+\begin{longtable}{L{3.3cm}L{6.4cm}L{4.9cm}}
+\caption{Controles de seguridad.}\label{tab:seguridad}\\
 \toprule
-    Control & Ubicación & Descripción \\
+\textbf{Control} & \textbf{Qué hace y qué evita} & \textbf{Dónde está} \\
 \midrule
 \endfirsthead
 \toprule
-    Control & Ubicación & Descripción \\
+\textbf{Control} & \textbf{Qué hace y qué evita} & \textbf{Dónde está} \\
 \midrule
 \endhead
 \bottomrule
 \endfoot
-    Clave de API & \cod{servicios.clave_configurada}, \cod{servicios.autorizar}, \cod{Servicio.requiere_clave}, dependencia \cod{exigir_clave} de \cod{api.crear_app} & La clave se lee de la variable de entorno \cod{CENTRAL_API_KEY}; no existe valor por defecto ni aparece en el repositorio. \cod{servidor.main} y \cod{api.main} terminan con código 1 si no está definida. Se exige solo para escribir: \cod{registrar_pedido} por socket (campo \cod{clave}) y \texttt{POST /pedidos} (cabecera \cod{X-API-Key}). \\
-    Comparación en tiempo constante & \cod{servicios.autorizar} & Usa \cod{hmac.compare_digest} sobre los bytes de ambas claves, de modo que el tiempo de respuesta no revela cuántos caracteres iniciales coinciden. \\
-    Tamaño de trama & \cod{protocolo.recibir} & Lee a lo sumo \cod{MAX_SOLICITUD} + 1 = 4097 bytes por trama; si se excede, rechaza sin acumular más datos. \\
-    Forma del sobre & \cod{protocolo.validar_solicitud} & Solo admite los campos \cod{servicio}, \cod{parametros} y \cod{clave}; \cod{servicio} es texto de 1 a 40 caracteres; \cod{parametros} es un objeto; \cod{clave} es texto de hasta 256 caracteres. \\
-    Parámetros del socket & \cod{servicios._texto}, \cod{servicios._entero}, \cod{servicios.despachar} & Texto de 1 a 80 caracteres; enteros estrictos (\texttt{type(valor) is int}, que excluye \cod{bool}) entre 1 y un máximo: \cod{cantidad} hasta 100, \cod{limite} hasta 100, \cod{producto_id} hasta \cod{servicios.MAX_ID} ($2^{31}-1$). Se rechazan los parámetros no declarados. \\
-    Entradas de la API & Modelo \cod{NuevoPedido}, \cod{Query} y \cod{Path} en \cod{api.py} & Pydantic y FastAPI validan tipo y rango: \cod{producto_id} de 1 a \cod{servicios.MAX_ID} ($2^{31}-1$, el mismo máximo que el socket; también en \texttt{GET /productos/\{producto\_id\}}), \cod{cantidad} de 1 a 100, \cod{limite} de 1 a 100, \cod{categoria} de 1 a 80 caracteres. La cota evita desbordar el entero de 64 bits de SQLite. \\
-    SQL parametrizado & \cod{datos.py} & Todos los valores viajan como parámetros \cod{?}. La única concatenación de texto SQL añade un fragmento constante (\texttt{WHERE categoria = ?}). \\
-    Restricciones de la base & Migraciones \cod{0001} y \cod{0003} & \cod{CHECK}, \texttt{NOT NULL} y clave foránea (sección~\ref{sec:datos}). \\
-    Tiempo máximo de inactividad & \cod{servidor.servir} & Cada conexión recibe un \cod{timeout} (2 s por defecto, opción \cod{--timeout}); un cliente que no completa la trama pierde su conexión sin afectar a los demás. \\
-    Errores uniformes & \cod{ErrorServicio}, \cod{servidor.atender}, manejadores de \cod{api.crear_app} & Los rechazos tienen la forma \texttt{\{codigo, detalle\}}. El detalle técnico de una falla de la base se escribe solo en el registro del servidor; al cliente se le informa \texttt{"La base de datos no está disponible"}. Ninguna respuesta incluye trazas de pila. \\
-    Rastro de intentos & \cod{datos.registrar_atencion} & Los intentos rechazados por el socket, incluidos los no autorizados, quedan en \cod{atenciones} con el código como resultado. La clave nunca se escribe en el registro ni en la base. \\
+Clave de API & Escribir exige una clave: el campo \cod{clave} por socket y la cabecera \cod{X-API-Key} por REST. La clave se lee de la variable de entorno \cod{CENTRAL_API_KEY}; no tiene valor por defecto ni está en el repositorio. Sin ella, el servidor y la API no arrancan. Evita (a). & \cod{servicios.autorizar}, despachador, dependencia \cod{exigir_clave} de la API \\
+Comparación en tiempo constante & La clave se compara con \cod{hmac.compare_digest}, que tarda lo mismo acierte o no. Así el tiempo de respuesta no revela cuántos caracteres iniciales coinciden. & \cod{servicios.autorizar} \\
+Tamaño máximo de mensaje & Se leen como máximo 4096 bytes por solicitud; si llega más, se rechaza sin seguir acumulando. Evita (b). & \cod{protocolo.recibir} \\
+Tiempo máximo de espera & Un cliente que no termina de enviar pierde su conexión a los 2 segundos (configurable), sin afectar a los demás. Evita (b). & \cod{servidor.servir} \\
+Forma del mensaje & Solo se aceptan los campos \cod{servicio}, \cod{parametros} y \cod{clave}, con tipos y tamaños acotados. & \cod{protocolo.validar_solicitud} \\
+Parámetros del socket & Textos de 1 a 80 caracteres; enteros estrictos (un booleano no cuenta como entero) entre 1 y un máximo: cantidad y límite hasta 100, identificador hasta $2^{31}-1$. Se rechazan parámetros no declarados. & \cod{servicios._texto}, \cod{servicios._entero} \\
+Entradas de la API & Pydantic aplica los mismos rangos que el socket. La cota del identificador evita desbordar los enteros de SQLite. & Modelos y parámetros de \cod{api.py} \\
+SQL parametrizado & Todos los valores viajan como parámetros \cod{?}; nunca se pegan dentro del texto SQL. Evita (c). & \cod{datos.py} \\
+Reglas en la base & \cod{CHECK}, \cod{NOT NULL} y clave foránea como última barrera. & Migraciones 0001 y 0003 \\
+Errores sin detalles internos & Los rechazos tienen la forma \cod{{codigo, detalle}} y nunca incluyen trazas. El detalle técnico de una falla de la base queda solo en el registro del servidor. Evita (d). & \cod{servidor.atender}, manejadores de la API \\
+Rastro de intentos & Los rechazos por socket, incluidos los no autorizados, quedan en \cod{atenciones}. La clave nunca se escribe en el registro ni en la base. & \cod{datos.registrar_atencion} \\
 \end{longtable}
 }
 
-En \cod{servicios.despachar} la secuencia es: servicio desconocido, autorización, parámetros no admitidos y, por último, validación de tipos y rangos. Las pruebas \cod{test_escritura_sin_clave_valida_se_rechaza_sin_modificar_datos}, \cod{test_parametros_fuera_de_rango_se_rechazan} y las de \cod{tests/test_api.py} (401 con y sin clave incorrecta, 422 ante entradas inválidas) verifican estos controles, incluido que una escritura rechazada no modifica las existencias.
+\subsection{Orden de las comprobaciones}
 
-Las limitaciones de este mecanismo (clave única, ausencia de TLS, lecturas sin autenticación) se enumeran en la sección~\ref{sec:limitaciones}.
+El despachador revisa en este orden: que el servicio exista, la clave, que no haya parámetros desconocidos y, por último, tipos y rangos. Una escritura rechazada nunca modifica las existencias; las pruebas lo verifican tanto por socket como por REST (401 sin clave o con clave incorrecta, 422 ante entradas inválidas).
 
-\FloatBarrier
+Las limitaciones de este mecanismo (una sola clave compartida, sin cifrado, lecturas abiertas) están en la sección~\ref{sec:limitaciones}.
 
-% ---------------------------------------------------------------- 8
-\section{Manejo de errores y fallas}
+% ================================================================ 9
+\seccion{Errores y fallas}
 
 \subsection{Códigos de error}
 
+Cada rechazo previsto tiene un código estable, igual por las dos puertas. La tabla muestra cómo se representa cada uno.
+
 \begin{table}[htbp]
-  \centering
-  \small
-  \caption{Códigos de error y su representación por socket y por HTTP.}
+  \centering\small
+  \caption{Códigos de error por socket y por HTTP.}
   \label{tab:errores}
-  \begin{tabularx}{\textwidth}{L{3.5cm}L{4.1cm}L{2.6cm}Y}
+  \begin{tabularx}{\textwidth}{L{4.9cm}YL{2cm}L{1.5cm}}
     \toprule
-    Código & Causa & Socket & HTTP \\
+    \textbf{Código} & \textbf{Cuándo ocurre} & \textbf{¿Atención?} & \textbf{HTTP} \\
     \midrule
-    \cod{solicitud_invalida} & Trama mayor que el límite, que no es JSON o cuyo sobre es inválido (\cod{ValueError}) & Error sin \cod{atencion} & No aplica; el cuerpo o los parámetros inválidos producen 422 \cod{parametros_invalidos}. \\
-    \cod{servicio_desconocido} & El nombre no está en \cod{SERVICIOS} & Error con \cod{atencion} & No aplica; una ruta inexistente la resuelve el enrutador de FastAPI. \\
-    \cod{parametros_invalidos} & Parámetro ausente, de tipo erróneo, fuera de rango o no declarado & Error con \cod{atencion} & 422 \\
-    \cod{no_autorizado} & Clave ausente o incorrecta en una operación de escritura & Error con \cod{atencion} & 401 \\
-    \cod{producto_inexistente} & No existe el producto & Error con \cod{atencion} & 404 \\
-    \cod{existencias_insuficientes} & Cantidad mayor que las existencias & Error con \cod{atencion} & 409 \\
-    \cod{datos_no_disponibles} & La base no se puede abrir o no responde (\cod{DatosNoDisponibles}) & Error sin \cod{atencion} & 503 \\
+    \cod{solicitud_invalida} & El mensaje es demasiado grande, no es JSON o tiene campos incorrectos. & No & No aplica \\
+    \cod{servicio_desconocido} & El servicio pedido no existe. & Sí & No aplica \\
+    \cod{parametros_invalidos} & Falta un parámetro, tiene otro tipo, está fuera de rango o no se admite. & Sí & 422 \\
+    \cod{no_autorizado} & Falta la clave o es incorrecta en una escritura. & Sí & 401 \\
+    \cod{producto_inexistente} & El producto no existe. & Sí & 404 \\
+    \cod{existencias_insuficientes} & Se piden más unidades de las que hay. & Sí & 409 \\
+    \cod{datos_no_disponibles} & La base no se puede abrir o no responde. & No & 503 \\
     \bottomrule
   \end{tabularx}
 \end{table}
 
-En la API, \cod{api.ESTADOS_HTTP} asigna 401, 404 y 409 a los tres códigos correspondientes; cualquier otro \cod{ErrorServicio} (\cod{parametros_invalidos}) se responde con 422, al igual que los errores de validación de FastAPI, que un manejador de \cod{RequestValidationError} reescribe con el mismo cuerpo uniforme. Todas las respuestas de error de la API tienen la forma \texttt{\{"codigo", "detalle"\}}.
+Los dos primeros códigos son propios del socket. En la API, un cuerpo inválido produce 422 con el código \cod{parametros_invalidos}, y una ruta inexistente la resuelve el propio FastAPI con 404. Todas las respuestas de error tienen la misma forma: \cod{{"codigo", "detalle"}}.
 
-\subsection{Fallas sin código de error}
+\subsection{Si la base de datos se cae}
 
-\begin{itemize}
-  \item \textbf{Inactividad del cliente} (\cod{TimeoutError}) o \textbf{desconexión} (\cod{ConnectionError}): el servidor registra el evento y cierra solo esa conexión, sin respuesta.
-  \item \textbf{Error imprevisto}: la frontera del hilo (\texttt{except Exception} en \cod{atender}) registra la traza en el servidor y cierra la conexión; el cliente observa \cod{respuesta_incompleta}. Un error imprevisto no termina el servidor.
-  \item \textbf{Cliente}: \cod{cliente.solicitar} traduce las fallas de transporte a \cod{ErrorCliente} con los códigos locales \cod{conexion_rechazada}, \cod{timeout}, \cod{respuesta_incompleta}, \cod{respuesta_invalida} y \cod{error_conexion}.
-\end{itemize}
-
-\subsection{Caída de la base con el servidor en marcha}
-
-Ninguna operación mantiene una conexión abierta entre solicitudes, por lo que no hay estado de conexión que reparar. Si el archivo desaparece, está dañado o permanece bloqueado más allá de cinco segundos:
+Ninguna operación mantiene una conexión abierta entre solicitudes, de modo que no hay nada que «reparar» cuando la base vuelve. Si el archivo desaparece, se daña o queda bloqueado más de cinco segundos:
 
 \begin{itemize}
-  \item por socket, la solicitud recibe \cod{datos_no_disponibles} (sin número de atención, porque tampoco puede escribirse la bitácora) y el servidor continúa atendiendo;
-  \item por REST, todos los endpoints que acceden a la base, incluido \texttt{GET /salud}, responden 503 \cod{datos_no_disponibles};
-  \item cuando la base reaparece, la siguiente operación funciona sin reiniciar ningún proceso.
+  \item por socket, el cliente recibe \cod{datos_no_disponibles} y el servidor sigue aceptando conexiones;
+  \item por REST, los endpoints que usan la base, incluido \cod{/salud}, responden 503;
+  \item cuando la base vuelve, la siguiente solicitud funciona sin reiniciar nada.
 \end{itemize}
 
-Las pruebas \cod{test_base_no_disponible_se_informa_y_el_servidor_sigue_atendiendo} y \cod{test_base_no_disponible_responde_503} verifican este comportamiento con la base renombrada durante la ejecución.
+Las pruebas lo verifican renombrando el archivo de la base con el servidor en marcha y comprobando, además, que no aparece una base vacía en su lugar.
 
-Existe una ventana que la prueba no cubre y que se documenta como limitación (sección~\ref{sec:limitaciones}): si la falla ocurre después de confirmar un pedido y antes de registrar la atención, el pedido persiste pero el cliente recibe \cod{datos_no_disponibles}.
+\subsection{Otras fallas}
 
-\FloatBarrier
+\begin{itemize}
+  \item \textbf{Cliente inactivo o desconectado:} el servidor registra el evento y cierra solo esa conexión.
+  \item \textbf{Error inesperado dentro de un hilo:} se registra la traza en el servidor y se cierra esa conexión. El cliente lo percibe como respuesta incompleta. El servidor no se detiene.
+  \item \textbf{Fallas de red en el cliente:} \cod{central-cliente} las traduce a códigos propios, como \cod{conexion_rechazada} o \cod{timeout}.
+\end{itemize}
 
-% ---------------------------------------------------------------- 9
-\section{Decisiones de diseño}
+% ================================================================ 10
+\seccion{Decisiones de diseño}
 \label{sec:decisiones}
 
-Cada decisión se presenta con las alternativas descartadas, la justificación y el costo asumido.
+Cada decisión se presenta con la alternativa que descartamos, la razón y el precio que aceptamos pagar.
 
-\subsection{FastAPI frente a un servidor HTTP propio sobre sockets}
+\decision{Proteger las existencias con una sentencia atómica}
+{Una sentencia \cod{UPDATE} condicional que comprueba y descuenta a la vez.}
+{Un \cod{threading.Lock} alrededor de leer y escribir, como en el Taller 1.}
+{El candado solo vale dentro de un proceso y el sistema tiene dos procesos sobre el mismo archivo. La base sí es común a los dos. Además, el candado haría esperar en Python incluso a operaciones que no compiten entre sí.}
+{La corrección depende de una garantía de SQLite (escrituras de una en una), no del código Python.}
 
-\textbf{Alternativa descartada:} implementar HTTP sobre los mismos sockets del servidor. \textbf{Justificación:} el enunciado permite cualquier framework y exige un endpoint REST documentado. Un analizador HTTP propio (cabeceras, longitud de cuerpo, codificaciones, conexiones persistentes) añadiría superficie de error y de ataque sin aportar a los objetivos de la asignatura; FastAPI aporta validación con Pydantic y la documentación OpenAPI en \cod{/docs}. \textbf{Costo:} dos dependencias adicionales (\cod{fastapi}, \cod{uvicorn}) y la delegación del modelo de hilos en uvicorn.
+\decision{Una capa de servicios compartida por las dos puertas}
+{Que el socket y la API llamen a las mismas funciones de negocio.}
+{(a) que la API vaya directo a \cod{datos.py}, duplicando reglas y autorización; (b) que la API sea un cliente más del servidor de sockets.}
+{Cada regla existe una sola vez, así que las dos interfaces toman las mismas decisiones: el 409 de REST y el \cod{existencias_insuficientes} del socket salen de la misma excepción. La opción (b) añadiría un salto de red y haría que la API dependiera de que el servidor de sockets esté encendido.}
+{El despachador solo sirve al socket; las rutas REST se declaran aparte.}
 
-\subsection{SQLite frente a PostgreSQL}
+\decision{FastAPI para la API REST}
+{FastAPI sobre uvicorn.}
+{Implementar HTTP a mano sobre los mismos sockets del servidor.}
+{El enunciado permite usar un framework. Escribir un analizador HTTP propio (cabeceras, longitud del cuerpo, conexiones persistentes) añade errores y superficie de ataque sin sumar a lo que se evalúa. FastAPI aporta validación y documentación OpenAPI automática.}
+{Dos dependencias más, y el modelo de hilos de la API queda en manos de uvicorn.}
 
-\textbf{Alternativa descartada:} un servidor de base de datos (PostgreSQL o MySQL). \textbf{Justificación:} el enunciado admite SQLite; la base se hereda del Parcial; el sistema se ejecuta en un solo equipo y SQLite no requiere instalación ni administración. Como todo el SQL reside en \cod{datos.py} y en las migraciones, un cambio posterior de motor queda acotado a esos dos lugares (con los ajustes de dialecto que ello implique, por ejemplo el marcador de parámetros). \textbf{Costo:} un único escritor y un archivo local (sección~\ref{sec:limitaciones}).
+\decision{SQLite como base de datos}
+{SQLite, heredada del Parcial.}
+{Un servidor de base de datos como PostgreSQL o MySQL.}
+{El enunciado lo admite, el sistema corre en un solo equipo y SQLite no requiere instalación ni administración. Como todo el SQL está en \cod{datos.py} y en las migraciones, cambiar de motor más adelante afecta solo a esos dos lugares.}
+{Un único escritor a la vez y un archivo local (sección~\ref{sec:limitaciones}).}
 
-\subsection{Migraciones propias con SQL versionado frente a Alembic o un ORM}
+\decision{Migraciones propias en SQL}
+{Un ejecutor de migraciones propio, de unas cien líneas, con archivos SQL numerados.}
+{Alembic o un ORM.}
+{Son cuatro tablas. El ejecutor no añade dependencias, aplica cada migración y su registro en una transacción y deja el SQL a la vista: la sentencia crítica se lee y se revisa tal como se ejecuta.}
+{No hay migraciones de reversa ni verificación de que una migración aplicada no se haya editado después.}
 
-\textbf{Alternativa descartada:} Alembic y/o un ORM. \textbf{Justificación:} el esquema tiene cuatro tablas; el ejecutor ocupa un módulo breve, no añade dependencias, aplica cada migración y su registro en una transacción y usa SQL plano, de modo que la sentencia crítica (\texttt{UPDATE ... WHERE existencias >= ? RETURNING}) se escribe y se revisa tal como se ejecuta, sin una capa que la oculte. \textbf{Costo:} no hay migraciones inversas, generación automática a partir de modelos ni suma de comprobación de lo ya aplicado.
+\decision{Una solicitud por conexión}
+{Que cada conexión TCP lleve exactamente una solicitud.}
+{Conexiones persistentes con varias solicitudes.}
+{Simplifica el protocolo (no hacen falta identificadores de solicitud), acota la vida de cada hilo, hace triviales el tiempo de espera y el cierre ordenado, evita que un error contamine la siguiente solicitud y asocia cada conexión con un único número de atención.}
+{Abrir una conexión TCP nueva por cada solicitud.}
 
-\subsection{Capa de servicios compartida por ambas puertas}
+\decision{Dos procesos independientes}
+{Ejecutar el servidor de sockets y la API como programas separados.}
+{Un solo proceso, por ejemplo con uvicorn dentro de un hilo del servidor.}
+{Cada uno tiene su puerto, sus opciones y su ciclo de vida; si uno falla o se reinicia, el otro sigue atendiendo.}
+{La consistencia entre los dos depende de la base, lo que exige el modo WAL y la sentencia atómica.}
 
-\textbf{Alternativas descartadas:} (a) que la API invoque a \cod{datos} sin pasar por servicios, duplicando autorización y reglas; (b) que la API actúe como cliente del servidor de sockets. \textbf{Justificación:} una sola implementación de cada regla garantiza que ambas interfaces produzcan los mismos códigos de error y las mismas decisiones (por ejemplo, 409 y \cod{existencias_insuficientes} provienen de la misma excepción). La opción (b) añadiría un salto de red y acoplaría la disponibilidad de la API a la del servidor de sockets. \textbf{Costo:} el despachador \cod{SERVICIOS} es específico del socket, por lo que las rutas REST se declaran aparte.
+\decision{Clave de API como mecanismo de seguridad}
+{Una clave compartida que se envía igual por los dos protocolos.}
+{JWT, OAuth o un sistema de usuarios.}
+{No hay cuentas, roles ni proveedor de identidad. Una clave cumple el requisito de un mecanismo básico y se transporta igual por socket (campo \cod{clave}) y por REST (cabecera \cod{X-API-Key}). JWT exigiría emitir, firmar y renovar tokens; OAuth, un servidor de autorización.}
+{No hay identidad por cliente ni forma de revocar el acceso a uno solo.}
 
-\subsection{Sentencia condicional atómica frente a \texttt{Lock}}
+\decision{Un hilo por conexión, heredado del Taller 1}
+{Mantener el modelo del Taller 1.}
+{Un grupo de hilos de tamaño fijo, \cod{asyncio} o procesos.}
+{Es fácil de razonar y de probar, y alcanza para la carga ejercitada (hasta 50 clientes simultáneos).}
+{No hay tope de hilos (sección~\ref{sec:limitaciones}).}
 
-\textbf{Alternativa descartada:} un \cod{threading.Lock} alrededor de la lectura y la escritura de existencias, como en el Taller 1. \textbf{Justificación:} el \cod{Lock} solo vale dentro de un proceso y el sistema tiene dos procesos que comparten el archivo; además, serializaría en Python incluso las operaciones independientes. La sentencia condicional delega la exclusión en la base, que sí es común a ambos procesos (sección~\ref{sec:concurrencia}). \textbf{Costo:} la corrección depende de una propiedad de SQLite, no del código Python.
-
-\subsection{Una solicitud por conexión}
-
-\textbf{Alternativa descartada:} conexiones persistentes con varias solicitudes. \textbf{Justificación:} simplifica el formato (no requiere identificadores de solicitud), acota el tiempo de vida del hilo, hace que el tiempo máximo de inactividad y el cierre ordenado sean triviales, evita que un error en una solicitud contamine la siguiente y asocia cada conexión con exactamente un número de atención. \textbf{Costo:} un establecimiento de conexión TCP por solicitud.
-
-\subsection{Dos procesos que comparten el archivo}
-
-\textbf{Alternativa descartada:} alojar la API y el servidor de sockets en un solo proceso (por ejemplo, ejecutar uvicorn en un hilo del servidor). \textbf{Justificación:} los ciclos de vida, los puertos y las opciones de arranque son independientes (\cod{central-servidor} y \cod{central-api} reciben cada uno su \cod{--bd}); una falla o reinicio de uno no interrumpe al otro. \textbf{Costo:} la consistencia entre procesos recae en la base, lo cual exige WAL y la sentencia atómica descritas arriba.
-
-\subsection{Clave de API frente a JWT u OAuth}
-
-\textbf{Alternativa descartada:} JWT, OAuth o autenticación con usuarios. \textbf{Justificación:} el sistema tiene un único dominio de confianza, sin cuentas, roles ni proveedor de identidad; una clave compartida se transporta del mismo modo por ambos protocolos (campo \cod{clave} y cabecera \cod{X-API-Key}) y satisface el requisito de un mecanismo básico. JWT exigiría emitir, firmar y rotar tokens; OAuth, un servidor de autorización. \textbf{Costo:} no hay identidad por cliente ni revocación individual (sección~\ref{sec:limitaciones}).
-
-\subsection{Un hilo por conexión (heredado del Taller 1)}
-
-\textbf{Alternativas no adoptadas:} pool de hilos acotado, \cod{asyncio} o procesos. \textbf{Justificación:} el modelo es el del Taller 1, es directo de razonar y de probar (\cod{hilo-N} por conexión), y suficiente para la carga de las pruebas (hasta 50 clientes simultáneos). \textbf{Costo:} sin tope de hilos (sección~\ref{sec:limitaciones}).
-
-\FloatBarrier
-
-% ---------------------------------------------------------------- 10
-\section{Pruebas y evidencia}
+% ================================================================ 11
+\seccion{Pruebas y evidencia}
 \label{sec:pruebas}
 
-\subsection{Pruebas de integración}
+\subsection{Pruebas automáticas}
 
-Las pruebas usan componentes reales: \cod{conftest.py} crea para cada prueba una base SQLite nueva aplicando las migraciones (\cod{migrar}) y, para el socket, un servidor TCP real en un puerto libre con \cod{servir} en un hilo. Las pruebas de la API usan \cod{TestClient} de FastAPI sobre una base real; este cliente invoca la aplicación sin pasar por un socket HTTP. \texttt{pytest} recolecta 27 casos, distribuidos en cuatro archivos.
+Las pruebas usan componentes reales, no simulados: para cada una se crea una base SQLite nueva aplicando las migraciones y, en las del socket, se levanta un servidor TCP real en un puerto libre. Las de la API usan el cliente de pruebas de FastAPI sobre una base real. En total son 28 casos, que se ejecutan con \cod{uv run pytest}.
 
-{\small
-\begin{longtable}{L{5.9cm}L{9.2cm}}
-\caption{Cobertura de las pruebas de integración.}\label{tab:pruebas}\\
-\toprule
-    Prueba & Qué verifica \\
-\midrule
-\endfirsthead
-\toprule
-    Prueba & Qué verifica \\
-\midrule
-\endhead
-\bottomrule
-\endfoot
-    \multicolumn{2}{l}{\cod{tests/test_servidor.py} (servidor de sockets, TCP y SQLite reales)} \\
-    \cod{test_clientes_simultaneos_se_atienden_en_paralelo} & 8 clientes con 0,5 s de demora se atienden en menos de 1,5 s (un servidor iterativo requeriría 4 s). \\
-    \cod{test_cada_servicio_responde_segun_la_solicitud} & Los tres servicios, el pedido por socket (\texttt{canal = 'socket'}, saldo) y \cod{servicio_desconocido} con atención registrada. \\
-    \cod{test_atenciones_concurrentes_reciben_numeros_unicos_y_persistidos} & 50 números de atención distintos e iguales a los persistidos. \\
-    \cod{test_pedidos_simultaneos_no_venden_mas_existencias_de_las_que_hay} & 7 confirmados y 13 rechazados sobre 7 existencias; saldos $\{0,\dots,6\}$; existencias finales en 0. \\
-    \cod{test_escritura_sin_clave_valida_se_rechaza_sin_modificar_datos} & Sin clave y con clave incorrecta: \cod{no_autorizado} y existencias intactas. \\
-    \cod{test_parametros_fuera_de_rango_se_rechazan} & Cantidad 0, cantidad booleana, categoría de 81 caracteres y parámetro no declarado: \cod{parametros_invalidos}. \\
-    \cod{test_base_no_disponible_se_informa_y_el_servidor_sigue_atendiendo} & \cod{datos_no_disponibles}, sin crear una base vacía; recuperación al reaparecer el archivo; el servidor sigue vivo. \\
-    \cod{test_cliente_inactivo_no_bloquea_y_se_cierra_solo_su_conexion} & Un cliente inactivo no retrasa a otro y su conexión se cierra por timeout. \\
-    \cod{test_cierre_abrupto_de_un_cliente_no_afecta_al_servicio} & Un cierre con reinicio de conexión (RST) a mitad de trama no afecta al servicio. \\
-    \cod{test_cierre_ordenado_espera_las_atenciones_en_curso} & Al detener el servidor, la atención en curso se completa. \\
-    \addlinespace
-    \multicolumn{2}{l}{\cod{tests/test_api.py} (API REST sobre base real)} \\
-    \cod{test_consulta_productos_desde_la_base_de_datos} & Filtro por categoría y consulta por identificador. \\
-    \cod{test_producto_inexistente_responde_404_con_error_uniforme} & 404 con \texttt{codigo = producto\_inexistente}. \\
-    \cod{test_pedido_con_clave_descuenta_existencias_y_queda_registrado} & 201, existencias descontadas y pedido con \texttt{canal = 'rest'}. \\
-    \cod{test_pedido_sin_clave_valida_responde_401_y_no_modifica_datos} & 401 sin cabecera y con clave incorrecta; existencias intactas. \\
-    \cod{test_pedido_mayor_que_las_existencias_responde_409} & 409 \cod{existencias_insuficientes}. \\
-    \cod{test_pedido_con_entrada_invalida_responde_422} & Cantidad 0, campo ausente, tipo erróneo y \cod{producto_id} fuera de rango ($2^{63}$): 422 \cod{parametros_invalidos}. \\
-    \cod{test_base_no_disponible_responde_503} & 503 en \cod{/salud} y \cod{/productos} con la base renombrada. \\
-    \addlinespace
-    \multicolumn{2}{l}{\cod{tests/test_migraciones.py}} \\
-    \cod{test_migrar_crea_el_esquema_completo_y_no_repite_migraciones} & \cod{pendientes} no crea la base; \cod{migrar} aplica todo; una segunda ejecución no reaplica ni duplica los datos iniciales. \\
-    \addlinespace
-    \multicolumn{2}{l}{\cod{tests/test_simulacion.py} (simulador)} \\
-    \cod{test_pedidos_concurrentes_no_pierden_actualizaciones} & Informe del simulador con 20 pedidos: 7 confirmados, 13 rechazados, saldos $\{0,\dots,6\}$ y texto del resumen. \\
-    \cod{test_saldo_repetido_se_informa_como_actualizacion_perdida} & El simulador detecta e informa un saldo repetido. \\
-\end{longtable}
-}
+\begin{table}[htbp]
+  \centering\small
+  \caption{Qué cubren las pruebas automáticas.}
+  \label{tab:pruebas-resumen}
+  \begin{tabularx}{\textwidth}{L{3.6cm}YL{1.3cm}}
+    \toprule
+    \textbf{Área} & \textbf{Qué se comprueba} & \textbf{Casos} \\
+    \midrule
+    Concurrencia & Clientes atendidos en paralelo; números de atención únicos con 50 clientes; 20 pedidos simultáneos sin sobreventa. & 3 \\
+    Servicios por socket & Los tres servicios responden según la solicitud y un servicio desconocido se rechaza. & 1 \\
+    Seguridad y validación & Escrituras sin clave o con clave incorrecta, por socket y por REST, sin cambiar datos; parámetros fuera de rango; entradas inválidas en la API. & 11 \\
+    API REST & Consulta de productos, 404, pedido con descuento de existencias, 409. & 4 \\
+    Fallas & Base caída por socket y por REST, cliente inactivo, cierre abrupto de un cliente y cierre ordenado del servidor. & 5 \\
+    Migraciones & Crear el esquema completo sin repetir migraciones ni duplicar datos. & 1 \\
+    Simulador & Informe correcto de pedidos concurrentes; detección de saldos repetidos; prueba no concluyente si el producto ya estaba agotado. & 3 \\
+    \midrule
+    \textbf{Total} & & \textbf{28} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+La lista completa, con lo que verifica cada prueba, está en el anexo~\ref{anexo:pruebas}.
 
 \subsection{Colección de Postman}
 
-El directorio \cod{postman/} contiene la colección \cod{central.postman_collection.json} y el entorno \cod{local.postman_environment.json} (variables \cod{base_url} y \cod{api_key}). La colección tiene 15 solicitudes y 34 aserciones \cod{pm.test}, que recorren los seis endpoints, incluidos los casos 404, 409, 401 (sin clave y con clave incorrecta) y 422, y una verificación de que las existencias descontadas coinciden con las previas. Se ejecuta sin interfaz con newman:
+La carpeta \cod{postman/} contiene la colección y el entorno local (variables \cod{base_url} y \cod{api_key}). La colección tiene 15 solicitudes y 34 comprobaciones que recorren los seis endpoints, incluidos los casos 404, 409, 401 (sin clave y con clave incorrecta) y 422, y verifica que las existencias se descuentan correctamente. También se puede ejecutar desde la terminal:
 
 \begin{lstlisting}[language=bash]
 npx newman run postman/central.postman_collection.json \
     -e postman/local.postman_environment.json --env-var api_key="$CENTRAL_API_KEY"
 \end{lstlisting}
 
-A diferencia de \cod{TestClient}, Postman y newman ejercitan el servidor HTTP real (uvicorn) y, por tanto, cubren la ruta completa de red.
+A diferencia del cliente de pruebas de FastAPI, Postman habla con el servidor HTTP real (uvicorn), así que cubre también la red.
 
-\subsection{Alcance no cubierto}
+\subsection{Lo que las pruebas no cubren}
 
-Las pruebas no incluyen: carga superior a 50 clientes simultáneos; bloqueo de la base por más de \cod{ESPERA_BLOQUEO}; falla de una migración a mitad de ejecución; la API y el servidor de sockets modificando existencias a la vez desde procesos distintos; ni el escenario descrito al final de la sección anterior (falla entre la confirmación del pedido y el registro de la atención).
+Más de 50 clientes simultáneos, una base bloqueada más de 5 segundos, una migración que falle a medias, la API y el socket modificando existencias a la vez, y una falla entre la confirmación de un pedido y el registro de su atención.
 
-\FloatBarrier
-
-% ---------------------------------------------------------------- 11
-\section{Limitaciones conocidas}
+% ================================================================ 12
+\seccion{Limitaciones y evolución}
 \label{sec:limitaciones}
 
-\subsection{Limitaciones}
+\subsection{Limitaciones conocidas}
+
+{\small
+\begin{longtable}{L{4cm}L{10.6cm}}
+\caption{Limitaciones conocidas y su efecto.}\label{tab:limitaciones}\\
+\toprule
+\textbf{Limitación} & \textbf{Qué implica} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Limitación} & \textbf{Qué implica} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+Un escritor y un archivo local & SQLite ejecuta las escrituras de una en una y el modo WAL exige que todos los procesos estén en el mismo equipo. El sistema no se puede repartir entre varias máquinas sin cambiar de motor, y el archivo es un punto único de falla. \\
+Hilos sin tope & El servidor crea un hilo por conexión sin límite; solo el tiempo máximo de espera acota la vida de cada uno. No escala a miles de clientes simultáneos. \\
+Cada solicitud por socket escribe & Incluso una consulta de solo lectura registra su atención, que es una escritura. Con mucha carga, las consultas también hacen fila; y si una escritura espera más de 5 segundos, se informa como \cod{datos_no_disponibles} aunque la base solo esté ocupada. \\
+Pedido y atención en transacciones separadas & Si el proceso o la base fallan justo entre las dos, el pedido queda confirmado sin atención y el cliente no recibe confirmación. Como no hay clave de idempotencia, un reintento del cliente duplicaría el pedido. \\
+La API no registra atenciones & \cod{GET /atenciones} solo describe al servidor de sockets; de la API solo queda el canal en cada pedido. \\
+Seguridad básica & Una sola clave compartida, sin identidad por cliente, revocación ni rotación; viaja sin cifrar porque no hay TLS; las lecturas no exigen clave; no hay límite de solicitudes ni bloqueo tras intentos fallidos. \\
+Error inesperado sin respuesta & Una excepción no prevista cierra la conexión sin enviar un código; el cliente solo ve una respuesta incompleta. \\
+Migraciones & No hay migraciones de reversa ni se verifica que una migración aplicada siga sin cambios. \\
+\end{longtable}
+}
+
+\subsection{El punto más frágil}
+
+El punto más frágil es la combinación de tres cosas: \textbf{un único escritor en SQLite}, \textbf{una escritura por cada solicitud} del servidor de sockets y \textbf{un hilo sin tope por conexión}. Con mucha carga, los hilos se acumulan esperando turno para escribir; al pasar los 5 segundos de espera, las solicitudes fallan con un código que sugiere que la base no existe, cuando en realidad solo está ocupada.
+
+Lo que no está en riesgo es la corrección del inventario: la sentencia condicional y las reglas \cod{CHECK} se siguen cumpliendo. Lo que se degrada es la disponibilidad y la precisión del diagnóstico.
+
+\subsection{Qué rediseñaríamos primero para 1000 clientes}
+
+No medimos el sistema con esa carga (el máximo probado son 50 clientes simultáneos), así que lo siguiente es un análisis del diseño, no un resultado experimental. En orden de prioridad:
 
 \begin{enumerate}
-  \item \textbf{SQLite: un escritor y un archivo local.} Las escrituras se serializan; el modo WAL requiere que todos los procesos accedan al archivo desde el mismo equipo, por lo que el sistema no puede distribuirse entre varias máquinas sin cambiar de motor. El archivo es además un punto único de falla.
-  \item \textbf{Un hilo por conexión, sin tope.} \cod{servir} crea un hilo por cada conexión aceptada y no limita su número; solo el tiempo máximo de inactividad acota la duración de cada uno. No escala a miles de clientes simultáneos.
-  \item \textbf{Cada solicitud por socket escribe en la base.} \cod{atender} ejecuta \cod{registrar_atencion}, una escritura, incluso para consultas de solo lectura. Con muchos clientes, la serialización de escrituras alcanza también a la lectura; y si una escritura espera más de \cod{ESPERA_BLOQUEO}, \cod{conectar} la reporta como \cod{datos_no_disponibles}, aunque la base esté sana pero ocupada.
-  \item \textbf{La atención se registra en una transacción distinta de la del pedido.} Si el proceso o la base fallan entre ambas, el pedido queda confirmado sin atención y el cliente no recibe confirmación. No hay clave de idempotencia, de modo que un reintento del cliente duplicaría el pedido.
-  \item \textbf{La API no registra atenciones.} \texttt{GET /atenciones} describe solo al servidor de sockets; la trazabilidad de la API se limita a \cod{pedidos.canal}.
-  \item \textbf{Seguridad básica.} Hay una única clave compartida, sin identidad por cliente, revocación individual ni rotación; viaja en claro porque no hay TLS en el socket ni en HTTP; las operaciones de lectura no requieren clave; no hay límite de frecuencia ni bloqueo por intentos fallidos.
-  \item \textbf{Falla imprevista sin respuesta por socket.} Una excepción no prevista en \cod{atender} cierra la conexión sin enviar un código de error; el cliente la percibe como \cod{respuesta_incompleta}.
-  \item \textbf{Migraciones.} No existen migraciones inversas ni verificación de que una migración ya aplicada permanezca sin cambios.
+  \item \textbf{La base de datos.} Pasar a un servidor como PostgreSQL, que admite muchos escritores a la vez con bloqueo por fila, y usar un grupo de conexiones de tamaño fijo en lugar de una conexión por operación. La sentencia condicional se conserva tal cual. El cambio se limita a \cod{datos.py} y a las migraciones.
+  \item \textbf{Sacar la bitácora de la ruta crítica.} No escribir de forma síncrona por cada consulta: registrar las atenciones de lectura por lotes o con una cola atendida por un solo escritor, y dejar la escritura inmediata solo donde el cliente necesite su número de atención.
+  \item \textbf{El modelo de concurrencia del servidor.} Cambiar el hilo ilimitado por conexión por un grupo de hilos de tamaño fijo con cola de espera, o por un servidor asíncrono, con un máximo de conexiones y un rechazo explícito cuando se supere.
+  \item \textbf{La seguridad.} Cifrar con TLS (en el servidor o en un proxy), emitir una clave por cliente con posibilidad de revocarla y limitar la frecuencia de solicitudes.
 \end{enumerate}
 
-\subsection{Punto más frágil}
+% ================================================================ anexos
+\clearpage
+\appendix
+\renewcommand{\thesection}{\Alph{section}}
 
-El punto más frágil es la combinación de \textbf{un único escritor SQLite} con \textbf{una escritura por cada solicitud} del servidor de sockets y \textbf{un hilo sin tope por conexión}. Bajo carga, los hilos se acumulan esperando el bloqueo de escritura; al vencer los cinco segundos de \cod{ESPERA_BLOQUEO} las solicitudes fallan con un código que sugiere que la base no existe. La corrección de las existencias no está en riesgo (la sentencia condicional y las restricciones \cod{CHECK} se mantienen); lo que se degrada es la disponibilidad y la fidelidad del diagnóstico.
+\section{Lista de pruebas automáticas}
+\label{anexo:pruebas}
 
-\subsection{Qué se rediseñaría primero para 1000 clientes concurrentes}
+{\small
+\begin{longtable}{L{6.3cm}L{8.3cm}}
+\caption{Pruebas automáticas y lo que verifica cada una.}\label{tab:pruebas}\\
+\toprule
+\textbf{Prueba} & \textbf{Qué verifica} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Prueba} & \textbf{Qué verifica} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\multicolumn{2}{l}{\bfseries tests/test\_servidor.py · servidor de sockets con TCP y SQLite reales} \\
+\cod{test_clientes_simultaneos_se_atienden_en_paralelo} & 8 clientes con 0,5 s de demora terminan en menos de 1,5 s (de uno en uno tardarían 4 s). \\
+\cod{test_cada_servicio_responde_segun_la_solicitud} & Los tres servicios, el pedido por socket con \cod{canal = 'socket'} y el rechazo de un servicio desconocido con atención registrada. \\
+\cod{test_atenciones_concurrentes_reciben_numeros_unicos_y_persistidos} & 50 números de atención distintos e iguales a los guardados. \\
+\cod{test_pedidos_simultaneos_no_venden_mas_existencias_de_las_que_hay} & 7 confirmados y 13 rechazados sobre 7 existencias; saldos del 6 al 0; existencias finales en 0. \\
+\cod{test_escritura_sin_clave_valida_se_rechaza_sin_modificar_datos} & Sin clave y con clave incorrecta: \cod{no_autorizado} y existencias intactas. \\
+\cod{test_parametros_fuera_de_rango_se_rechazan} (4 casos) & Cantidad 0, cantidad booleana, categoría de 81 caracteres y parámetro no declarado. \\
+\cod{test_base_no_disponible_se_informa_y_el_servidor_sigue_atendiendo} & \cod{datos_no_disponibles} sin crear una base vacía; recuperación al volver el archivo. \\
+\cod{test_cliente_inactivo_no_bloquea_y_se_cierra_solo_su_conexion} & Un cliente inactivo no retrasa a otro y su conexión se cierra por tiempo. \\
+\cod{test_cierre_abrupto_de_un_cliente_no_afecta_al_servicio} & Un cliente que corta la conexión a mitad de mensaje no afecta al servicio. \\
+\cod{test_cierre_ordenado_espera_las_atenciones_en_curso} & Al detener el servidor, la atención en curso se completa. \\
+\addlinespace
+\multicolumn{2}{l}{\bfseries tests/test\_api.py · API REST sobre una base real} \\
+\cod{test_consulta_productos_desde_la_base_de_datos} & Filtro por categoría y consulta por identificador. \\
+\cod{test_producto_inexistente_responde_404_con_error_uniforme} & 404 con \cod{codigo = producto_inexistente}. \\
+\cod{test_pedido_con_clave_descuenta_existencias_y_queda_registrado} & 201, existencias descontadas y pedido con \cod{canal = 'rest'}. \\
+\cod{test_pedido_sin_clave_valida_responde_401_y_no_modifica_datos} (2 casos) & 401 sin cabecera y con clave incorrecta; existencias intactas. \\
+\cod{test_pedido_mayor_que_las_existencias_responde_409} & 409 \cod{existencias_insuficientes}. \\
+\cod{test_pedido_con_entrada_invalida_responde_422} (4 casos) & Cantidad 0, campo ausente, tipo erróneo e identificador fuera de rango ($2^{63}$). \\
+\cod{test_base_no_disponible_responde_503} & 503 en \cod{/salud} y \cod{/productos} con la base renombrada. \\
+\addlinespace
+\multicolumn{2}{l}{\bfseries tests/test\_migraciones.py} \\
+\cod{test_migrar_crea_el_esquema_completo_y_no_repite_migraciones} & Consultar pendientes no crea la base; migrar aplica todo; una segunda ejecución no repite nada. \\
+\addlinespace
+\multicolumn{2}{l}{\bfseries tests/test\_simulacion.py · simulador} \\
+\cod{test_pedidos_concurrentes_no_pierden_actualizaciones} & Con 20 pedidos: 7 confirmados, 13 rechazados, saldos del 6 al 0 y resumen correcto. \\
+\cod{test_saldo_repetido_se_informa_como_actualizacion_perdida} & Un saldo repetido se informa como actualización perdida. \\
+\cod{test_todos_los_pedidos_rechazados_no_se_declaran_correctos} & Si todos los pedidos se rechazan, la prueba se declara no concluyente. \\
+\end{longtable}
+}
 
-No se ha medido el sistema con esa carga (el máximo ejercitado son 50 clientes simultáneos); lo siguiente es un análisis del diseño, no un resultado experimental. El orden propuesto es:
+\section{Glosario}
 
-\begin{enumerate}
-  \item \textbf{Capa de datos.} Reemplazar SQLite por un servidor de base de datos con control de concurrencia a nivel de fila (por ejemplo PostgreSQL) y un pool de conexiones de tamaño acotado, que sustituya la conexión por operación. Esto elimina el escritor único y la restricción de archivo local. La sentencia \cod{UPDATE} condicional con \cod{RETURNING} se conserva, y el número de atención pasaría a una secuencia de la base. El cambio se limita a \cod{datos.py} y a las migraciones.
-  \item \textbf{Bitácora de atenciones fuera de la ruta crítica.} Evitar una escritura síncrona por cada consulta: registrar las atenciones de lectura por lotes o mediante una cola con un único escritor, y mantener la escritura transaccional solo donde el número de atención deba entregarse al cliente.
-  \item \textbf{Modelo de concurrencia del servidor.} Sustituir el hilo ilimitado por conexión por un pool de tamaño fijo con cola de espera o por un servidor asíncrono, con un máximo de conexiones y rechazo explícito al excederlo.
-  \item \textbf{Seguridad.} Terminar TLS en el servidor o en un proxy, emitir claves por cliente con posibilidad de revocación y limitar la frecuencia de solicitudes.
-\end{enumerate}
+\begin{description}[leftmargin=0pt, itemsep=4pt]
+  \item[Atención] Cada solicitud que atiende el servidor de sockets. Queda registrada en la tabla \cod{atenciones} y su identificador es el número de atención que recibe el cliente.
+  \item[Capa] Grupo de módulos con una responsabilidad. En este sistema cada capa solo llama a la de abajo.
+  \item[Clave de API] Texto secreto que el cliente envía para demostrar que puede escribir. Se configura en la variable de entorno \cod{CENTRAL_API_KEY}.
+  \item[Despachador] Parte del servidor que, a partir del nombre del servicio pedido, decide qué función ejecutar.
+  \item[Endpoint] Combinación de método HTTP y ruta que ofrece la API, por ejemplo \cod{POST /pedidos}.
+  \item[Hilo] Línea de ejecución dentro de un proceso. Varios hilos permiten atender a varios clientes al mismo tiempo.
+  \item[Idempotencia] Propiedad de una operación que produce el mismo resultado aunque se repita. Un pedido no lo es: repetirlo crea otro pedido.
+  \item[Migración] Archivo SQL numerado que cambia el esquema de la base. Se aplica una sola vez y queda registrado.
+  \item[Proceso] Programa en ejecución con su propia memoria. El servidor de sockets y la API son dos procesos distintos.
+  \item[Sobreventa] Vender más unidades de las que hay en existencia, normalmente por dos pedidos simultáneos que leen el mismo saldo.
+  \item[Socket TCP] Canal de comunicación entre dos programas por la red. El servidor escucha en el puerto 5050.
+  \item[Transacción] Grupo de operaciones sobre la base que se aplica completo o no se aplica.
+  \item[WAL] Modo de SQLite que permite leer mientras otro escribe.
+\end{description}
 
 \end{document}
