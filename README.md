@@ -1,129 +1,178 @@
-# Taller 2 — Servidor concurrente con hilos
+# Central de inventario multicapa
 
-IS924 — Arquitectura Cliente-Servidor · Universidad Tecnológica de Pereira
+IS924 — Arquitectura Cliente-Servidor · Universidad Tecnológica de Pereira · 2026-2
+Entrega integrada de las Notas 3 (Taller 2: multiservicio, capa de datos y API REST) y 4 (Proyecto final).
 
 **Integrantes:** Hader Rincon · Sandra Rodas
 
-Servidor TCP multicliente y monoservicio que atiende cada conexión en un hilo dedicado. Conserva el servicio de consulta de inventario del Taller 1 (una categoría de entrada, n productos de salida, SQLite) y añade un recurso compartido sincronizado: un contador global de atenciones y un log de conexiones con marca de tiempo.
+Sistema cliente-servidor con dos puntos de entrada sobre una misma capa de servicios y de datos:
 
-## Diagrama de capas
+- un **servidor TCP concurrente** (un hilo por conexión) que atiende tres servicios con un protocolo JSON por línea;
+- una **API REST** (FastAPI) para sistemas externos, documentada con OpenAPI;
+- una **capa de datos** SQLite, con esquema versionado por migraciones y consistente ante acceso concurrente.
 
-![Diagrama de capas: cliente, servidor (hilo principal), hilo por conexión y recurso compartido](docs/diagrama-capas.png)
+El hueco pendiente elegido es la **seguridad**: clave de API para las operaciones de escritura y validación de entradas en cada frontera.
 
-La fuente editable está en `docs/diagrama-capas.drawio`.
+## Arquitectura
+
+![Diagrama de capas](docs/diagrama-capas.svg)
+
+| Capa | Módulo | Responsabilidad |
+|---|---|---|
+| Clientes | `cliente.py`, `simulador.py`, Postman | Invocan los servicios por socket o por HTTP |
+| Puntos de entrada | `servidor.py` (TCP :5050), `api.py` (HTTP :8000) | Transporte, validación del formato, concurrencia |
+| Servicios | `servicios.py` | Despachador, reglas de negocio y autorización, comunes a ambos puntos de entrada |
+| Datos | `datos.py` | Único módulo con SQL; transacciones y manejo de fallas de la base |
+| Persistencia | SQLite + `migraciones/` | Tablas `productos`, `pedidos`, `atenciones` y `esquema_migraciones` |
+
+El diagrama interactivo está en `docs/diagrama-capas.html`. Las decisiones de diseño y las limitaciones conocidas se documentan en `docs/arquitectura.pdf`.
 
 ## Requisitos
 
 - Python 3.12 o superior.
 - [uv](https://docs.astral.sh/uv/).
-- Dependencias de ejecución: [`textual`](https://textual.textualize.io/) y [`rich`](https://github.com/Textualize/rich), solo para las interfaces de terminal. `pytest` y `ruff` se usan únicamente en desarrollo.
 
 ```bash
 uv sync
 ```
 
-## Estructura
+## Configuración
 
-```text
-src/central/
-├── protocolo.py    Tramas JSON delimitadas por salto de línea, compartidas por cliente y servidor
-├── inventario.py   Servicio de datos en SQLite (heredado del Taller 1)
-├── registro.py     Recurso compartido: contador y log protegidos por threading.Lock
-├── servidor.py     Hilo aceptador y un hilo por conexión
-├── cliente.py      Cliente con errores clasificados
-├── simulacion.py   Lanza N clientes en paralelo, mide cada uno y detecta números de atención repetidos
-├── simulador.py    Comando central-simulador
-├── panel_servidor.py    Interfaz del servidor (Textual), alimentada por los eventos de logging
-├── panel_simulador.py   Interfaz del simulador (Textual)
-└── estilos.py      Colores comunes de las interfaces
-tests/
-└── test_servidor.py
-docs/
-├── diagrama-capas.png       Diagrama de capas (imagen)
-└── diagrama-capas.drawio    Fuente editable del diagrama
+Las operaciones de escritura exigen una clave de API, que se lee de la variable de entorno `CENTRAL_API_KEY`. El servidor y la API no arrancan sin ella.
+
+```bash
+export CENTRAL_API_KEY="$(openssl rand -hex 24)"
 ```
+
+## Base de datos
+
+El esquema se crea y evoluciona con migraciones versionadas, en `src/central/migraciones/`:
+
+| Migración | Contenido |
+|---|---|
+| `0001_productos.sql` | Catálogo de productos (heredado de las entregas anteriores) |
+| `0002_productos_iniciales.sql` | Datos iniciales del catálogo |
+| `0003_pedidos_y_atenciones.sql` | Pedidos y bitácora de atenciones (antes, un contador en memoria y un archivo de log) |
+
+```bash
+uv run central-migrar                  # crea inventario.sqlite o aplica las migraciones pendientes
+uv run central-migrar --bd otra.sqlite
+```
+
+Cada migración se aplica una sola vez, en su propia transacción, y queda registrada en la tabla `esquema_migraciones`. El servidor y la API se niegan a arrancar si hay migraciones pendientes.
 
 ## Ejecución
 
-Terminal 1, servidor:
+Terminal 1, servidor de sockets (interfaz en vivo; `--texto` para log plano):
 
 ```bash
 uv run central-servidor --demora 1
 ```
 
-`--demora` simula el tiempo que tarda una atención; sin ella, las respuestas son tan rápidas que la concurrencia no se percibe.
-
-Terminal 2, un cliente:
+Terminal 2, API REST (documentación interactiva en <http://127.0.0.1:8000/docs>):
 
 ```bash
-uv run central-cliente --categoria perifericos
+uv run central-api
 ```
 
-Para detener el servidor se pulsa Ctrl+C: deja de aceptar conexiones, espera las atenciones en curso y muestra el balance final. Después, `q` cierra la interfaz.
-
-## Qué se ve durante la ejecución
-
-Cada vez que el servidor completa una atención, asigna al cliente un **número de atención** tomado del contador compartido. Si el contador funciona, todos los números son distintos; un número repetido indica una condición de carrera.
-
-**Servidor.** En una terminal, el servidor muestra una interfaz que se actualiza en vivo. De arriba hacia abajo contiene:
-
-- un resumen: hilos atendiendo, conexiones aceptadas, atenciones respondidas y números de atención repetidos;
-- la tabla **Conexiones**, con una fila por cliente: hilo, estado, número de atención y duración;
-- la tabla **Eventos**, con todo lo que ocurre en orden de llegada;
-- la barra de estado, con el avance del cierre ordenado y el balance final (contador frente a atenciones respondidas).
-
-Las dos tablas tienen scroll. Si la salida se redirige a un archivo, o si se usa `--texto`, el servidor escribe los mismos eventos como log plano.
-
-**Simulador.** Muestra lo que vive cada cliente, en dos pestañas:
-
-- **Solicitudes** (`s`): una fila por cliente con la categoría pedida, el estado (esperando, respondido o sin respuesta, con su causa), los productos recibidos, el número de atención y la duración. Debajo se muestra la respuesta real del cliente seleccionado, es decir, los productos que le envió el servidor.
-- **Línea de tiempo** (`l`): una barra por cliente, desde su conexión hasta su respuesta.
-
-El cliente lento de `--lento` aparece como una solicitud más, que termina sin respuesta cuando el servidor cierra su conexión por inactividad. Debajo de las pestañas está el resultado de la verificación. `q` cierra la interfaz y el resultado queda impreso en la terminal. Con `--texto` se imprimen la tabla de solicitudes, la línea de tiempo y el resultado.
-
-Formas de la línea de tiempo según el modo del servidor:
-
-- **concurrente:** las barras quedan apiladas y duran lo mismo;
-- **iterativo:** las barras forman una escalera;
-- **sin lock:** los números de atención repetidos aparecen en rojo, junto a los clientes que los recibieron.
-
-## Prueba de concurrencia
-
-### Varias instancias del cliente en paralelo
+Terminal 3, cliente por sockets:
 
 ```bash
-for i in $(seq 1 10); do uv run central-cliente --categoria perifericos & done; wait
+uv run central-cliente productos --categoria perifericos
+uv run central-cliente pedido --producto 3 --cantidad 2
+uv run central-cliente historial --limite 10
 ```
 
-### Simulador con verificación
+Simulador de clientes concurrentes:
 
 ```bash
-uv run central-simulador -n 10
+uv run central-simulador -n 10                 # consultas simultáneas: concurrencia
+uv run central-simulador -n 20 --pedido 3      # pedidos simultáneos: consistencia de existencias
+uv run central-simulador -n 10 --lento         # un cliente inactivo no bloquea a los demás
 ```
 
-Informa el tiempo total, el número de atención que recibió cada cliente y los números repetidos. Termina con código 0 solo si no hubo errores ni repeticiones.
+Ctrl+C detiene el servidor de forma ordenada: deja de aceptar conexiones y espera las atenciones en curso.
 
-| Demostración | Servidor | Simulador | Resultado esperado |
-|---|---|---|---|
-| Concurrencia | `central-servidor --demora 1` | `central-simulador -n 10` | Cerca de 1 s en total |
-| Comparación con el Taller 1 | `central-servidor --demora 1 --iterativo` | `central-simulador -n 10 --timeout 15` | Cerca de 10 s en total: un cliente tras otro. Con el timeout por defecto (5 s), la mitad de los clientes agota su espera en la cola de `listen()` |
-| Cliente lento | `central-servidor --demora 1 --timeout 5` | `central-simulador -n 10 --lento` | Los 10 clientes terminan en cerca de 1 s; el servidor cierra al lento a los 5 s |
-| Condición de carrera | `central-servidor --sin-lock` | `central-simulador -n 50` | Números repetidos y total menor que 50 |
-| Sincronización correcta | `central-servidor` | `central-simulador -n 50` | Números del 1 al 50 sin repetir |
+## Servicios por socket
 
-El log compartido queda en `conexiones.log`. Cada línea registra la marca de tiempo, el número de atención, el hilo que atendió y el cliente.
+Protocolo: un objeto JSON por línea (`protocolo.py`).
 
-## Pruebas automáticas
+```text
+→ {"servicio": "registrar_pedido", "parametros": {"producto_id": 3, "cantidad": 2}, "clave": "…"}
+← {"tipo": "ok", "atencion": 12, "datos": {"id": 4, "existencias_restantes": 5, …}}
+← {"tipo": "error", "codigo": "existencias_insuficientes", "detalle": "…", "atencion": 13}
+```
+
+| Servicio | Parámetros | Clave |
+|---|---|---|
+| `consultar_productos` | `categoria` | No |
+| `registrar_pedido` | `producto_id`, `cantidad` (1 a 100) | Sí |
+| `consultar_historial` | `limite` (1 a 100, opcional) | No |
+
+Cada solicitud recibe un **número de atención**, que es el identificador de su registro en la tabla `atenciones`.
+
+## API REST
+
+| Método y ruta | Descripción | Respuestas |
+|---|---|---|
+| `GET /salud` | Estado de la API y de la base | 200, 503 |
+| `GET /productos?categoria=` | Productos, opcionalmente por categoría | 200 |
+| `GET /productos/{id}` | Un producto | 200, 404 |
+| `GET /pedidos?limite=` | Últimos pedidos | 200 |
+| `POST /pedidos` | Registra un pedido; cabecera `X-API-Key` | 201, 401, 404, 409, 422 |
+| `GET /atenciones?limite=` | Historial de atenciones del servidor de sockets | 200 |
+
+Los errores tienen un cuerpo uniforme: `{"codigo": "…", "detalle": "…"}`.
+
+```bash
+curl http://127.0.0.1:8000/productos?categoria=perifericos
+curl -X POST http://127.0.0.1:8000/pedidos -H "X-API-Key: $CENTRAL_API_KEY" \
+     -H "Content-Type: application/json" -d '{"producto_id": 3, "cantidad": 1}'
+```
+
+### Colección de Postman
+
+`postman/central.postman_collection.json` y el entorno `postman/local.postman_environment.json` (variables `base_url` y `api_key`). En Postman: *Import*, seleccionar el entorno *Local* y asignar a `api_key` el valor de `CENTRAL_API_KEY`. Desde la terminal:
+
+```bash
+npx newman run postman/central.postman_collection.json \
+    -e postman/local.postman_environment.json --env-var api_key="$CENTRAL_API_KEY"
+```
+
+## Pruebas
 
 ```bash
 uv run pytest
-uv run ruff check
 ```
 
-Las pruebas levantan el servidor real sobre un puerto libre y verifican estos comportamientos:
+Pruebas de integración con TCP, HTTP y SQLite reales: atención en paralelo, números de atención únicos, pedidos simultáneos sin sobreventa, rechazo de escrituras sin clave, validación de entradas, caída de la base con el servidor en marcha, cliente inactivo, cierre abrupto, cierre ordenado y migraciones.
 
-- la atención en paralelo;
-- el contador y el log sin condición de carrera;
-- el cierre de un cliente inactivo sin afectar a los demás;
-- la tolerancia a un cierre abrupto;
-- el cierre ordenado con atenciones en curso.
+## Estructura
+
+```text
+src/central/
+├── protocolo.py         Tramas JSON por línea y validación del sobre de la solicitud
+├── servidor.py          Hilo aceptador y un hilo por conexión
+├── api.py               API REST (FastAPI)
+├── servicios.py         Despachador, reglas de negocio y autorización
+├── datos.py             Capa de datos (SQLite)
+├── migraciones/         Runner y migraciones versionadas (.sql)
+├── cliente.py           Cliente por sockets
+├── simulacion.py        Clientes concurrentes y verificación de resultados
+├── simulador.py         Comando central-simulador
+├── panel_servidor.py    Interfaz del servidor (Textual), alimentada por logging
+├── panel_simulador.py   Interfaz del simulador (Textual)
+└── estilos.py           Colores de las interfaces
+tests/                   Pruebas de integración
+postman/                 Colección y entorno de Postman
+docs/                    Diagrama de capas y documento de arquitectura
+```
+
+## Origen de cada parte
+
+| Entrega | Aporte |
+|---|---|
+| Parcial | Servicio de consulta de productos por categoría sobre SQLite; protocolo JSON por línea |
+| Taller 1 (concurrencia) | Un hilo por conexión, timeout por cliente, cierre ordenado, número de atención |
+| Taller 2 (Nota 3) | Tres servicios y despachador, capa de datos con migraciones, pedidos, API REST |
+| Proyecto final (Nota 4) | Integración, consistencia concurrente de existencias, seguridad, documentación |
