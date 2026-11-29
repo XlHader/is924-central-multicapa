@@ -24,13 +24,15 @@ from textual.widgets import DataTable, Footer, Header, Static
 from central.estilos import AMARILLO, CIAN, MAGENTA, ROJO, VERDE
 
 MAX_EVENTOS = 1000  # shortcut: descarta los más antiguos; suficiente para demostraciones
-COLUMNAS = ("hilo", "cliente", "estado", "atencion", "duracion")
+COLUMNAS = ("hilo", "cliente", "servicio", "estado", "atencion", "duracion")
 GIRO = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 ESTADOS = {  # evento → (estado de la conexión, estilo)
     "aceptada": ("esperando solicitud", AMARILLO),
     "atendiendo": ("atendiendo", CIAN),
     "respondido": ("✔ respondido", VERDE),
+    "rechazado": ("✘ rechazada", AMARILLO),
+    "sin_datos": ("✘ base no disponible", f"bold {ROJO}"),
     "timeout": ("⏱ timeout: cerrada", ROJO),
     "desconectado": ("✘ cliente desconectado", ROJO),
     "invalida": ("✘ solicitud inválida", ROJO),
@@ -41,6 +43,8 @@ EVENTOS = {  # evento → (nombre en la tabla de eventos, estilo)
     "aceptada": ("Conexión aceptada", AMARILLO),
     "atendiendo": ("Solicitud recibida", CIAN),
     "respondido": ("Atención completada", VERDE),
+    "rechazado": ("Atención rechazada", AMARILLO),
+    "sin_datos": ("Base no disponible", f"bold {ROJO}"),
     "timeout": ("Timeout", ROJO),
     "desconectado": ("Cliente desconectado", ROJO),
     "invalida": ("Solicitud inválida", ROJO),
@@ -76,6 +80,7 @@ class Conexion:
     cliente: str
     inicio: float  # marca de tiempo del registro (time.time)
     estado: str = "aceptada"
+    servicio: str = ""
     atencion: int | None = None
     fin: float | None = None
 
@@ -100,7 +105,6 @@ class PanelServidor(App[None]):
         self._iniciar = iniciar
         self._detener = detener
         self.conexiones: dict[str, Conexion] = {}
-        self.total: int | None = None  # contador final del servidor, al detenerse
         self.estado = Text()
 
     def compose(self) -> ComposeResult:
@@ -116,6 +120,7 @@ class PanelServidor(App[None]):
         conexiones.border_title = "Conexiones · una fila por cliente"
         conexiones.add_column("Hilo", key="hilo", width=10)
         conexiones.add_column("Cliente", key="cliente", width=16)
+        conexiones.add_column("Servicio", key="servicio", width=20)
         conexiones.add_column("Estado", key="estado", width=24)
         conexiones.add_column("N.º de atención", key="atencion", width=15)
         conexiones.add_column("Duración", key="duracion", width=9)
@@ -142,7 +147,9 @@ class PanelServidor(App[None]):
             conexiones.scroll_end(animate=False)
         elif nombre in ESTADOS and (conexion := self.conexiones.get(registro.cliente)):
             conexion.estado = nombre
-            if nombre != "atendiendo":
+            if nombre == "atendiendo":
+                conexion.servicio = registro.servicio
+            else:
                 conexion.fin = registro.created
                 conexion.atencion = getattr(registro, "atencion", None)
             repetidos = self._repetidos()
@@ -156,9 +163,11 @@ class PanelServidor(App[None]):
                 AMARILLO,
             )
         elif nombre == "detenido":
-            self.total = registro.total
-            texto, estilo = self._balance_final()
-            self._mostrar_estado(f"{texto} Pulse q para salir.", estilo)
+            self._mostrar_estado(
+                f"■ Servidor detenido. Atenciones respondidas: {self._respondidas()}. "
+                "Pulse q para salir.",
+                MAGENTA,
+            )
         self._mostrar_resumen()
 
     def action_cerrar(self) -> None:
@@ -174,8 +183,7 @@ class PanelServidor(App[None]):
 
     def informe_final(self) -> Panel:
         """Resumen que queda en la terminal al cerrar la interfaz."""
-        estado = Text(*self._balance_final()) if self.total is not None else self.estado
-        return Panel(Group(self._resumen(), estado), title=f"{self.title} · {self.sub_title}")
+        return Panel(Group(self._resumen(), self.estado), title=f"{self.title} · {self.sub_title}")
 
     # Construcción de la vista
 
@@ -201,21 +209,6 @@ class PanelServidor(App[None]):
             else ("ninguno", VERDE),
         )
 
-    def _balance_final(self) -> tuple[str, str]:
-        respondidas = self._respondidas()
-        if self.total == respondidas:
-            return (
-                f"■ Servidor detenido. El contador registró {self.total} atenciones, las mismas "
-                f"que se respondieron: no se perdió ninguna cuenta.",
-                VERDE,
-            )
-        return (
-            f"■ Servidor detenido. El contador registró {self.total} atenciones, pero se "
-            f"respondieron {respondidas}: se perdieron {respondidas - (self.total or 0)} "
-            "cuentas por la condición de carrera.",
-            f"bold {ROJO}",
-        )
-
     def _mostrar_resumen(self) -> None:
         self.query_one("#resumen", Static).update(self._resumen())
 
@@ -233,6 +226,7 @@ class PanelServidor(App[None]):
         return (
             Text(conexion.hilo),
             Text(conexion.cliente),
+            Text(conexion.servicio),
             Text(texto, style=estilo),
             Text(atencion, style=f"bold {ROJO}" if repetido else VERDE, justify="right"),
             Text(f"{duracion:.2f} s", justify="right"),
