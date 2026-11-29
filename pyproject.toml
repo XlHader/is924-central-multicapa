@@ -1,0 +1,36 @@
+[project]
+name = "central"
+version = "0.1.0"
+description = "Servidor concurrente con hilos para consulta de inventario (IS924, Taller 2)"
+readme = "README.md"
+authors = [{ name = "Hader Rincon" }, { name = "Sandra Rodas" }]
+requires-python = ">=3.12"
+dependencies = [
+    "rich>=15.0.0",
+    "textual>=8.2.8",
+]
+
+[project.scripts]
+central-servidor = "central.servidor:main"
+central-cliente = "central.cliente:main"
+central-simulador = "central.simulador:main"
+
+[build-system]
+requires = ["uv_build>=0.11,<0.12"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "PL"]
+ignore = ["PLR2004", "PLR0913"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.3",
+]
