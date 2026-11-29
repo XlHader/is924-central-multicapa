@@ -25,6 +25,7 @@ def test_producto_inexistente_responde_404_con_error_uniforme(api: TestClient):
     respuesta = api.get("/productos/999")
     assert respuesta.status_code == 404
     assert respuesta.json()["codigo"] == "producto_inexistente"
+    assert api.get(f"/productos/{2**63}").status_code == 422  # fuera de rango, no error 500
 
 
 def test_pedido_con_clave_descuenta_existencias_y_queda_registrado(api: TestClient):
@@ -55,7 +56,13 @@ def test_pedido_mayor_que_las_existencias_responde_409(api: TestClient):
 
 
 @pytest.mark.parametrize(
-    "cuerpo", [{"producto_id": 3, "cantidad": 0}, {"producto_id": 3}, {"producto_id": "tres"}]
+    "cuerpo",
+    [
+        {"producto_id": 3, "cantidad": 0},
+        {"producto_id": 3},
+        {"producto_id": "tres"},
+        {"producto_id": 2**63, "cantidad": 1},
+    ],
 )
 def test_pedido_con_entrada_invalida_responde_422(api: TestClient, cuerpo):
     respuesta = api.post("/pedidos", json=cuerpo, headers={"X-API-Key": CLAVE})

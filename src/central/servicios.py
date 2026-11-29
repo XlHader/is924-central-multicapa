@@ -14,6 +14,7 @@ from typing import Any
 from central import datos
 
 MAX_CATEGORIA = 80
+MAX_ID = 2**31 - 1  # cota de identificadores; evita desbordar los enteros de SQLite
 MAX_CANTIDAD = 100  # unidades por pedido
 MAX_LIMITE = 100  # filas por consulta de historial
 LIMITE_POR_DEFECTO = 20
@@ -110,7 +111,7 @@ SERVICIOS: dict[str, Servicio] = {
     "registrar_pedido": Servicio(
         lambda ruta, p: registrar_pedido(
             ruta,
-            _entero(p, "producto_id", 2**31 - 1),
+            _entero(p, "producto_id", MAX_ID),
             _entero(p, "cantidad", MAX_CANTIDAD),
             "socket",
         ),

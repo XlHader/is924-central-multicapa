@@ -13,6 +13,7 @@ from typing import Annotated
 
 import uvicorn
 from fastapi import FastAPI, Query, Request, Security, status
+from fastapi import Path as FastPath
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
@@ -23,6 +24,7 @@ from central.servicios import (
     LIMITE_POR_DEFECTO,
     MAX_CANTIDAD,
     MAX_CATEGORIA,
+    MAX_ID,
     MAX_LIMITE,
     ErrorServicio,
 )
@@ -53,7 +55,7 @@ class Producto(BaseModel):
 
 
 class NuevoPedido(BaseModel):
-    producto_id: int = Field(gt=0, examples=[3])
+    producto_id: int = Field(gt=0, le=MAX_ID, examples=[3])
     cantidad: int = Field(ge=1, le=MAX_CANTIDAD, examples=[2])
 
 
@@ -135,7 +137,7 @@ def crear_app(ruta_bd: Path, clave: str) -> FastAPI:
         summary="Un producto por su identificador",
         responses={404: {"model": Error}},
     )
-    def obtener_producto(producto_id: int) -> Producto:
+    def obtener_producto(producto_id: Annotated[int, FastPath(ge=1, le=MAX_ID)]) -> Producto:
         return servicios.obtener_producto(ruta_bd, producto_id)
 
     @app.get("/pedidos", tags=["pedidos"], summary="Últimos pedidos, del más reciente")
