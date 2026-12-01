@@ -616,7 +616,7 @@
                 "pedidos"
               ]
             },
-            "description": "Con una clave distinta de CENTRAL_API_KEY la API rechaza la escritura.",
+            "description": "Con una clave distinta de CENTRAL_API_KEY la API rechaza la escritura. La clave inválida se toma de la variable de colección api_key_invalida.",
             "body": {
               "mode": "raw",
               "raw": "{\n    \"producto_id\": {{producto_id}},\n    \"cantidad\": 1\n}",
@@ -636,7 +636,7 @@
                 },
                 {
                   "key": "value",
-                  "value": "clave-incorrecta",
+                  "value": "{{api_key_invalida}}",
                   "type": "string"
                 },
                 {
@@ -789,6 +789,12 @@
       "key": "cantidad_pedido",
       "value": "1",
       "type": "any"
+    },
+    {
+      "key": "api_key_invalida",
+      "value": "clave-incorrecta",
+      "type": "string",
+      "description": "Clave deliberadamente inválida para la prueba de 401; no es un secreto."
     }
   ],
   "auth": {
