@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Central de inventario · API REST",
-    "description": "API REST de la central de inventario (IS924, Arquitectura Cliente-Servidor). Cubre los endpoints de `src/central/api.py`.\n\n## Puesta en marcha\nDesde el directorio del proyecto:\n\n```\nexport CENTRAL_API_KEY=<clave>\nuv run central-migrar --bd inventario.sqlite\nuv run central-api --bd inventario.sqlite --puerto 8000\n```\n\n## Variables\n- `base_url` (entorno): dirección de la API; por defecto `http://127.0.0.1:8000`.\n- `api_key` (entorno, secreta): debe coincidir con `CENTRAL_API_KEY`. La autorización está configurada a nivel de colección (tipo API Key, cabecera `X-API-Key: {{api_key}}`) Todas las peticiones la heredan (las consultas `GET` son públicas y la API ignora la cabecera); las pruebas de 401 sobrescriben la autorización (sin clave o con una clave incorrecta).\n- Variables de colección (se rellenan al ejecutar; no es necesario editarlas): `producto_id`, `categoria`, `existencias_previas`, `existencias_posteriores`, `pedido_id`, `cantidad_excesiva`. `cantidad_pedido` (unidades del pedido) vale 1.\n\n## Ejecución\nEjecute la colección completa en el orden indicado (Collection Runner o `newman run`): las peticiones de Productos eligen el producto con más existencias y las de Pedidos lo reutilizan. La ejecución es repetible sobre la misma base; cada ejecución descuenta una unidad, de modo que la prueba de creación falla si todas las existencias se agotaron.\n\n```\nnewman run central.postman_collection.json -e local.postman_environment.json --env-var api_key=$CENTRAL_API_KEY\n```\n",
+    "description": "API REST de la central de inventario (IS924, Arquitectura Cliente-Servidor). Cubre los endpoints de `src/central/api.py`.\n\n## Puesta en marcha\nDesde el directorio del proyecto:\n\n```\nexport CENTRAL_API_KEY=<clave>\nuv run central-migrar --bd inventario.sqlite\nuv run central-api --bd inventario.sqlite --puerto 8000\n```\n\n## Variables\n- `base_url` (entorno): dirección de la API; por defecto `http://127.0.0.1:8000`.\n- `api_key` (entorno, secreta): debe coincidir con `CENTRAL_API_KEY`. La autorización está configurada a nivel de colección (tipo API Key, cabecera `X-API-Key: {{api_key}}`) y la heredan las peticiones `POST /pedidos`. Las consultas `GET` son públicas y usan `No Auth`; las pruebas de 401 sobrescriben la autorización (sin clave o con una clave incorrecta).\n- Variables de colección (se rellenan al ejecutar; no es necesario editarlas): `producto_id`, `categoria`, `existencias_previas`, `existencias_posteriores`, `pedido_id`, `cantidad_excesiva`. `cantidad_pedido` (unidades del pedido) vale 1.\n\n## Ejecución\nEjecute la colección completa en el orden indicado (Collection Runner o `newman run`): las peticiones de Productos eligen el producto con más existencias y las de Pedidos lo reutilizan. La ejecución es repetible sobre la misma base; cada ejecución descuenta una unidad, de modo que la prueba de creación falla si todas las existencias se agotaron.\n\n```\nnewman run central.postman_collection.json -e local.postman_environment.json --env-var api_key=$CENTRAL_API_KEY\n```\n",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "item": [
@@ -35,7 +35,10 @@
                 "salud"
               ]
             },
-            "description": "Comprueba que la API responde y que alcanza la base de datos. Responde 503 con codigo datos_no_disponibles si la base no está disponible."
+            "description": "Comprueba que la API responde y que alcanza la base de datos. Responde 503 con codigo datos_no_disponibles si la base no está disponible.",
+            "auth": {
+              "type": "noauth"
+            }
           },
           "response": []
         }
@@ -87,7 +90,10 @@
                 "productos"
               ]
             },
-            "description": "Devuelve todo el catálogo. Guarda en variables de colección el producto con más existencias (producto_id) y su categoría (categoria) para las peticiones posteriores."
+            "description": "Devuelve todo el catálogo. Guarda en variables de colección el producto con más existencias (producto_id) y su categoría (categoria) para las peticiones posteriores.",
+            "auth": {
+              "type": "noauth"
+            }
           },
           "response": []
         },
@@ -138,7 +144,10 @@
                 }
               ]
             },
-            "description": "Filtra el catálogo por la categoría guardada en la variable de colección categoria."
+            "description": "Filtra el catálogo por la categoría guardada en la variable de colección categoria.",
+            "auth": {
+              "type": "noauth"
+            }
           },
           "response": []
         },
@@ -181,7 +190,10 @@
                 "{{producto_id}}"
               ]
             },
-            "description": "Devuelve un producto por su identificador (variable de colección producto_id)."
+            "description": "Devuelve un producto por su identificador (variable de colección producto_id).",
+            "auth": {
+              "type": "noauth"
+            }
           },
           "response": []
         },
@@ -217,7 +229,10 @@
                 "999999"
               ]
             },
-            "description": "Un identificador inexistente produce 404 con codigo producto_inexistente."
+            "description": "Un identificador inexistente produce 404 con codigo producto_inexistente.",
+            "auth": {
+              "type": "noauth"
+            }
           },
           "response": []
         }
@@ -256,7 +271,10 @@
                 "{{producto_id}}"
               ]
             },
-            "description": "Registra las existencias del producto antes de crear el pedido (variable existencias_previas)."
+            "description": "Registra las existencias del producto antes de crear el pedido (variable existencias_previas).",
+            "auth": {
+              "type": "noauth"
+            }
           },
           "response": []
         },
@@ -344,7 +362,10 @@
                 "{{producto_id}}"
               ]
             },
-            "description": "Vuelve a leer el producto y comprueba que las existencias bajaron exactamente en la cantidad pedida. Guarda existencias_posteriores."
+            "description": "Vuelve a leer el producto y comprueba que las existencias bajaron exactamente en la cantidad pedida. Guarda existencias_posteriores.",
+            "auth": {
+              "type": "noauth"
+            }
           },
           "response": []
         },
@@ -386,7 +407,10 @@
                 }
               ]
             },
-            "description": "Lista los últimos pedidos, del más reciente al más antiguo. No requiere clave."
+            "description": "Lista los últimos pedidos, del más reciente al más antiguo. No requiere clave.",
+            "auth": {
+              "type": "noauth"
+            }
           },
           "response": []
         },
@@ -720,7 +744,10 @@
                 }
               ]
             },
-            "description": "Historial de atenciones del servidor de sockets, de la más reciente a la más antigua. Puede estar vacío si ningún cliente ha usado el servidor TCP."
+            "description": "Historial de atenciones del servidor de sockets, de la más reciente a la más antigua. Puede estar vacío si ningún cliente ha usado el servidor TCP.",
+            "auth": {
+              "type": "noauth"
+            }
           },
           "response": []
         }
